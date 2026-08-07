@@ -366,7 +366,7 @@ fn brain_thread(
                         .read()
                         .ok()
                         .and_then(|a| *a)
-                        .unwrap_or_else(fallback_anchor);
+                        .unwrap_or_else(|| fallback_anchor(&handle));
                     show_pill(&handle, rect);
                 }
                 let _ = recorder.arm();
@@ -534,16 +534,16 @@ fn set_tray_state(handle: &AppHandle, state: &PillState) {
 /// Where the pill goes when no text field is focused: bottom-centre of the primary monitor,
 /// just above the taskbar — the same place Windows puts its own voice typing bar, so it is
 /// where people already look.
-fn fallback_anchor() -> ScreenRect {
+fn fallback_anchor(handle: &AppHandle) -> ScreenRect {
     let work = overlay::monitor_work_area((0, 0));
+    let half = pill_hwnd(handle).map_or(34, |h| overlay::window_size(h).0 / 2);
     let centre = (work.left + work.right) / 2;
     let y = work.bottom - 140;
-    // A zero-width anchor at the centre: `place` left-aligns to it, so nudge left by half a
-    // pill to actually centre the circle.
+    // `place` left-aligns to the anchor, so shift left by half a pill to actually centre it.
     ScreenRect {
-        left: centre - 28,
+        left: centre - half,
         top: y,
-        right: centre - 28,
+        right: centre - half,
         bottom: y,
     }
 }

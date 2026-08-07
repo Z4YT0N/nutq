@@ -21,7 +21,7 @@ use super::watcher::ScreenRect;
 /// Placement does not use these — it reads the window's real physical rect instead, because on
 /// a 125 % display the two differ by a quarter and mixing them up puts the circle in the wrong
 /// place.
-pub const PILL_LOGICAL_SIZE: f64 = 56.0;
+pub const PILL_LOGICAL_SIZE: f64 = 68.0;
 
 /// Gap between the text field and the pill.
 const MARGIN: i32 = 8;
@@ -151,7 +151,7 @@ mod imp {
             if GetWindowRect(hwnd, &mut r).is_ok() {
                 (r.right - r.left, r.bottom - r.top)
             } else {
-                (56, 56)
+                (68, 68)
             }
         }
     }

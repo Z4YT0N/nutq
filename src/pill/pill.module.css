@@ -79,13 +79,15 @@
   position: absolute;
   inset: -3px;
   border-radius: 50%;
-  box-shadow: 0 0 0 calc(var(--level, 0) * 7px) rgb(255 76 76 / 28%);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 6px) rgb(255 76 76 / 28%);
   transition: box-shadow 70ms linear;
 }
 
+/* Scale chosen against the window size: the ring must finish inside 68 px or it gets clipped,
+   and the window cannot simply grow because it captures clicks over its whole area. */
 @keyframes pulse {
   0% { opacity: 0.8; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.5); }
+  100% { opacity: 0; transform: scale(1.3); }
 }
 
 /* ---- the other states ---- */
