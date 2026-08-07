@@ -8,18 +8,27 @@
   box-sizing: border-box;
 }
 
+/* A definite height the whole way down, not `min-height`.
+   The pill centres itself with `height: 100%`, which resolves to `auto` unless every ancestor
+   has a definite height — and an auto-height root pins the circle to the top of the window,
+   where the expanding ring gets clipped. Scrolling for the settings page is handled on #root
+   instead, so it does not need to come out of the height chain. */
 html,
 body,
 #root {
   width: 100%;
-  min-height: 100%;
+  height: 100%;
   margin: 0;
   padding: 0;
   background: transparent;
 }
 
-/* The pill must never scroll; the settings page must be able to. */
-body:has(> #root > [data-surface='pill']) {
+#root {
+  overflow-y: auto;
+}
+
+/* The pill fills its window exactly and must never scroll. */
+#root:has([data-surface='pill']) {
   overflow: hidden;
 }
 
