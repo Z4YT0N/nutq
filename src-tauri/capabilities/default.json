@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main"],
+  "description": "Core permissions for every window Nutq creates. The scaffold shipped this scoped to a window called 'main', which this app does not have — so no capability matched any window and every core-plugin command, including event.listen, was denied. Labels are listed explicitly rather than wildcarded so that adding a window stays a deliberate decision.",
+  "windows": ["pill", "settings", "help"],
   "permissions": [
     "core:default",
     "opener:default"

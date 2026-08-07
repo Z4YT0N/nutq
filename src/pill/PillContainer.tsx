@@ -13,6 +13,9 @@ export function PillContainer() {
 
   useEffect(() => {
     const unlisten = listen<PillState>('pill-state', (event) => setState(event.payload))
+    // Surfaced in the app log rather than a console nobody sees. This is how the capability
+    // misconfiguration that silently blocked every backend event was finally caught.
+    unlisten.catch((e) => invoke('ui_log', { message: `pill listen failed: ${e}` }))
     return () => {
       unlisten.then((off) => off())
     }

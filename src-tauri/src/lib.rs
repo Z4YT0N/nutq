@@ -24,6 +24,13 @@ fn toggle_record(app: State<'_, App>) {
     app.send(Intent::StartRequested(InitiationMode::Pill));
 }
 
+/// Lets the webview write into the same log as the core, so frontend and backend timelines can
+/// be read against each other.
+#[tauri::command]
+fn ui_log(message: String) {
+    tracing::info!(target: "nutq_lib::ui", "{message}");
+}
+
 #[tauri::command]
 fn dismiss_pill(app: State<'_, App>) {
     app.send(Intent::Cancel);
@@ -108,6 +115,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             toggle_record,
+            ui_log,
             dismiss_pill,
             copy_transcript,
             paste_transcript,
