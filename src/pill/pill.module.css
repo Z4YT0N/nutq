@@ -1,110 +1,69 @@
-/* A compact horizontal bar: gear · mic · status · help.
-   Small enough not to be in the way, but the state has to be readable at a glance -- the whole
-   complaint that produced this layout was "I can't tell whether it's listening". */
+/* One circle, nothing else.
+   With no label and no meter, the button alone has to say which state it is in — so colour,
+   glyph, and motion all change together rather than any one carrying it. */
 
 .root {
-  --bg: #2b2b2b;
-  --bg-elevated: #3a3a3a;
+  --idle: #3a3a3a;
   --stroke: #4a4a4a;
-  --icon: #9aa0a6;
-  --icon-hover: #e8eaed;
   --accent: #3ddc84;
   --danger: #ff4c4c;
+  --amber: #ffb340;
 
-  display: flex;
-  align-items: center;
-  gap: 8px;
-
+  display: grid;
+  place-items: center;
   width: 100%;
   height: 100%;
-  padding: 0 10px;
-  box-sizing: border-box;
-
-  background: var(--bg);
-  border: 1px solid var(--stroke);
-  border-radius: 12px;
-  box-shadow: 0 6px 22px rgb(0 0 0 / 45%);
-
-  font-family: "Segoe UI", system-ui, sans-serif;
-  color: var(--icon);
-  user-select: none;
-  -webkit-user-select: none;
-  /* Anywhere that is not a control drags the window. */
-  cursor: grab;
-}
-
-.root:active {
-  cursor: grabbing;
-}
-
-/* The border itself carries the state, so it reads even in peripheral vision. */
-.isRecording {
-  border-color: var(--danger);
-  box-shadow: 0 6px 22px rgb(0 0 0 / 45%), 0 0 0 1px rgb(255 76 76 / 45%);
-}
-
-.isBusy {
-  border-color: var(--accent);
-}
-
-.isError {
-  border-color: var(--danger);
-}
-
-/* ---- buttons ---- */
-
-.sideButton {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
+  /* Transparent window: only the circle is ever painted, so the rest of the frame must not
+     intercept clicks meant for whatever is underneath. */
   background: transparent;
-  color: var(--icon);
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.sideButton:hover {
-  background: var(--bg-elevated);
-  color: var(--icon-hover);
+  pointer-events: none;
 }
 
 .mic {
   position: relative;
   display: grid;
-  flex: 0 0 auto;
   place-items: center;
   width: 40px;
   height: 40px;
   padding: 0;
   border: 1px solid var(--stroke);
   border-radius: 50%;
-  background: var(--bg-elevated);
+  background: var(--idle);
   color: var(--accent);
   cursor: pointer;
-  transition: transform 120ms ease, background 160ms ease, color 160ms ease;
+  pointer-events: auto;
+  box-shadow: 0 3px 12px rgb(0 0 0 / 45%);
+  transition: transform 120ms ease, background 160ms ease, color 160ms ease,
+    border-color 160ms ease;
 }
 
 .mic:hover {
-  transform: scale(1.06);
+  transform: scale(1.08);
 }
 
 .mic:active {
-  transform: scale(0.95);
+  transform: scale(0.94);
 }
 
-.micRecording {
+.mic:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.mic:disabled {
+  cursor: progress;
+}
+
+/* ---- recording ---- */
+
+.isRecording {
   color: #fff;
   background: var(--danger);
   border-color: var(--danger);
 }
 
-/* Expanding ring, so "listening" is legible without relying on colour alone. */
-.micRecording::after {
+/* Steady ring: says "recording" even in silence, when the level-driven halo is invisible. */
+.isRecording::before {
   content: "";
   position: absolute;
   inset: -3px;
@@ -113,31 +72,49 @@
   animation: pulse 1.3s ease-out infinite;
 }
 
+/* Level-driven halo: scales with the voice, so a flat circle means the microphone hears
+   nothing. `--level` is set inline from the last RMS sample. */
+.isRecording::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 calc(var(--level, 0) * 7px) rgb(255 76 76 / 28%);
+  transition: box-shadow 70ms linear;
+}
+
 @keyframes pulse {
-  0% { opacity: 0.85; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.45); }
+  0% { opacity: 0.8; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.5); }
 }
 
-.micBusy {
+/* ---- the other states ---- */
+
+.isBusy {
   color: var(--accent);
-  cursor: progress;
 }
 
-.micDone {
+.isDone {
   color: #fff;
   background: var(--accent);
   border-color: var(--accent);
 }
 
-.micError {
+.isCopied {
+  color: #1f1f1f;
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.isError {
   color: #fff;
   background: var(--danger);
   border-color: var(--danger);
 }
 
 .spinner {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   border: 2px solid #5a5a5a;
   border-top-color: var(--accent);
   border-radius: 50%;
@@ -148,98 +125,13 @@
   to { transform: rotate(360deg); }
 }
 
-/* ---- status area ---- */
-
-.status {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  text-align: start;
-}
-
-.label {
-  overflow: hidden;
-  font-size: 11.5px;
-  line-height: 1.2;
-  color: var(--icon-hover);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.labelMuted {
-  color: #8a8a8a;
-}
-
-.meter {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 12px;
-}
-
-.bar {
-  width: 2.5px;
-  min-height: 2px;
-  border-radius: 1px;
-  background: var(--danger);
-  transition: height 60ms linear;
-}
-
-/* ---- transcript fallback, shown when the target window was lost ---- */
-
-.fallback {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  padding: 6px 0;
-}
-
-.transcript {
-  max-height: 42px;
-  overflow-y: auto;
-  padding: 4px 7px;
-  border: 1px solid var(--stroke);
-  border-radius: 6px;
-  background: #232323;
-  color: #e8eaed;
-  font-size: 11px;
-  line-height: 1.45;
-  /* Dictation is usually Arabic; let the content pick its own direction so mixed
-     Arabic/English reads correctly either way. */
-  direction: auto;
-  text-align: start;
-  user-select: text;
-  -webkit-user-select: text;
-  cursor: text;
-}
-
-.fallbackActions {
-  display: flex;
-  gap: 5px;
-}
-
-.textButton {
-  flex: 1;
-  padding: 3px 6px;
-  border: 1px solid var(--stroke);
-  border-radius: 5px;
-  background: var(--bg-elevated);
-  color: var(--icon-hover);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.textButton:hover {
-  background: #474747;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .micRecording::after,
+  .isRecording::before,
   .spinner {
     animation: none;
+  }
+  /* Without the pulse, the ring must still be visible — so make it steady rather than absent. */
+  .isRecording::before {
+    opacity: 0.8;
   }
 }

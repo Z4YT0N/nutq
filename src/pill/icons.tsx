@@ -50,6 +50,16 @@ export function StopIcon() {
   )
 }
 
+export function ClipboardIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden>
+      <path {...stroke} d="M9 4h6v3H9z" />
+      <path {...stroke} d="M9 5.5H7a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 7 19.5h10a1.5 1.5 0 0 0 1.5-1.5V7A1.5 1.5 0 0 0 17 5.5h-2" />
+      <path {...stroke} d="M9 12h6M9 15.5h4" />
+    </svg>
+  )
+}
+
 export function CloseIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden>

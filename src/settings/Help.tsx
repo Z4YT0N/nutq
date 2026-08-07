@@ -26,7 +26,7 @@ export function Help() {
           <div className={s.rowText}>
             <span className={s.label}>أو دوس على أي خانة كتابة</span>
             <span className={s.hint}>
-              هيظهر شريط صغير جنبها. دوس على المايك، وهو هيقلب مربع أحمر وهو بيسمع.
+              هتظهر دايرة صغيرة جنبها. دوس عليها، وهي هتقلب مربع أحمر وهي بتسمع.
             </span>
           </div>
         </div>
@@ -37,10 +37,30 @@ export function Help() {
 
         <div className={s.row}>
           <div className={s.rowText}>
-            <span className={s.label}>الشريط نفسه</span>
+            <span className={s.label}>الدايرة نفسها</span>
             <span className={s.hint}>
-              الزرار بيبقى أحمر بحلقة بتتوسّع، والكلمة بتقول «بيسمع…»، ومؤشر الصوت بيتحرّك مع
-              كلامك — لو واقف يبقى المايك مش سامع حاجة.
+              بتبقى حمرا بمربع إيقاف وحلقة بتتوسّع وهي بتسجّل، والهالة حواليها بتكبر وتصغر مع
+              صوتك — لو واقفة يبقى المايك مش سامع حاجة. وبعد ما يكتب بتديك علامة صح لثانية،
+              وبعدين ترجع مايك تاني يعني جاهزة لتسجيل جديد.
+            </span>
+          </div>
+        </div>
+
+        <div className={s.row}>
+          <div className={s.rowText}>
+            <span className={s.label}>تحريك الدايرة</span>
+            <span className={s.hint}>
+              امسكها واسحبها لأي مكان. أول ما تسحبها هتفضل مكانها ومش هتتنطّط ورا خانات الكتابة.
+              لو عايزها ترجع تتحرّك لوحدها، اختار «رجّع المكان التلقائي» من قايمة الـ tray.
+            </span>
+          </div>
+        </div>
+
+        <div className={s.row}>
+          <div className={s.rowText}>
+            <span className={s.label}>الإعدادات والمساعدة</span>
+            <span className={s.hint}>
+              في قايمة الـ tray — الدايرة نفسها مالهاش غير وظيفة واحدة: التسجيل.
             </span>
           </div>
         </div>
@@ -100,8 +120,8 @@ export function Help() {
           <div className={s.rowText}>
             <span className={s.label}>لو بدّلت النافذة وهو بيفرّغ</span>
             <span className={s.hint}>
-              مش هيكتب في المكان الجديد. هيسيبلك النص في الشريط مع زراير نسخ ولصق — عشان
-              كلامك مايروحش في شات غلط.
+              مش هيكتب في المكان الجديد — عشان كلامك مايروحش في شات غلط. هينسخ النص للحافظة
+              والدايرة هتوريك علامة الحافظة، فتلزقه إنت بنفسك في المكان اللي أنت عايزه.
             </span>
           </div>
         </div>

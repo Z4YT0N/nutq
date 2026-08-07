@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import s from './pill.module.css'
-import { CheckIcon, GearIcon, HelpIcon, MicIcon, StopIcon, WarnIcon } from './icons'
+import { CheckIcon, ClipboardIcon, MicIcon, StopIcon, WarnIcon } from './icons'
 
 /**
  * Mirrors `session::State` in the Rust core. The UI never decides what happens next — it emits
@@ -12,165 +12,86 @@ export type PillState =
   | { kind: 'transcribing' }
   | { kind: 'inserted' }
   | { kind: 'error'; message: string }
-  /** Target window was lost mid-transcription, so the text is offered instead of typed. */
-  | { kind: 'manualPaste'; text: string }
+  /** Target window was lost, so the transcript went to the clipboard instead of being typed. */
+  | { kind: 'copied' }
 
 interface PillProps {
   state: PillState
   onToggleRecord: () => void
-  onOpenSettings: () => void
-  onOpenHelp: () => void
-  onCopy: (text: string) => void
-  onPaste: (text: string) => void
+  /** The circle doubles as the window's drag handle; the container decides click vs drag. */
+  onPointerDown: (e: ReactPointerEvent) => void
+  onPointerMove: (e: ReactPointerEvent) => void
 }
 
-export function Pill({ state, onToggleRecord, onOpenSettings, onOpenHelp, onCopy, onPaste }: PillProps) {
-  const rootClass = [
-    s.root,
-    state.kind === 'recording' && s.isRecording,
+const TITLES: Record<PillState['kind'], string> = {
+  idle: 'اضغط للتسجيل',
+  recording: 'بيسمع — اضغط للإيقاف',
+  transcribing: 'بيفرّغ…',
+  inserted: 'اتكتب',
+  error: '',
+  copied: 'الخانة اتغيّرت — النص اتنسخ للحافظة',
+}
+
+/**
+ * The whole widget is one button.
+ *
+ * Everything else — settings, help, the transcript fallback — moved to the tray or the
+ * clipboard, so what floats over the user's work is a single small circle. That puts the entire
+ * burden of communicating state on one shape, which is why it changes colour, glyph, and motion
+ * together rather than leaning on any one of them.
+ */
+export function Pill({ state, onToggleRecord, onPointerDown, onPointerMove }: PillProps) {
+  const recording = state.kind === 'recording'
+  const className = [
+    s.mic,
+    recording && s.isRecording,
     state.kind === 'transcribing' && s.isBusy,
+    state.kind === 'inserted' && s.isDone,
+    state.kind === 'copied' && s.isCopied,
     state.kind === 'error' && s.isError,
   ]
     .filter(Boolean)
     .join(' ')
 
+  // While recording the ring breathes with the input level, so "is it hearing me?" gets an
+  // answer without spending any space on a separate meter.
+  const level = recording ? (state.levels[state.levels.length - 1] ?? 0) : 0
+
   return (
-    // The bar itself drags the window; each control stops the event so clicks still land.
-    <div className={rootClass} data-surface="pill" data-tauri-drag-region>
-      <button type="button" className={s.sideButton} onClick={onOpenSettings} aria-label="الإعدادات">
-        <GearIcon />
+    <div className={s.root} data-surface="pill">
+      <button
+        type="button"
+        className={className}
+        onClick={onToggleRecord}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        disabled={state.kind === 'transcribing'}
+        title={state.kind === 'error' ? state.message : TITLES[state.kind]}
+        aria-label={recording ? 'إيقاف التسجيل' : 'ابدأ التسجيل'}
+        aria-pressed={recording}
+        style={recording ? ({ '--level': Math.min(1, level * 4) } as CSSProperties) : undefined}
+      >
+        <Glyph state={state} />
       </button>
-
-      <MicButton state={state} onClick={onToggleRecord} />
-
-      {state.kind === 'manualPaste' ? (
-        <ManualPaste text={state.text} onCopy={onCopy} onPaste={onPaste} />
-      ) : (
-        <Status state={state} />
-      )}
-
-      <button type="button" className={s.sideButton} onClick={onOpenHelp} aria-label="مساعدة">
-        <HelpIcon />
-      </button>
     </div>
   )
 }
 
-function MicButton({ state, onClick }: { state: PillState; onClick: () => void }) {
-  const recording = state.kind === 'recording'
-  const className = [
-    s.mic,
-    recording && s.micRecording,
-    state.kind === 'transcribing' && s.micBusy,
-    state.kind === 'inserted' && s.micDone,
-    state.kind === 'error' && s.micError,
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  return (
-    <button
-      type="button"
-      className={className}
-      onClick={onClick}
-      disabled={state.kind === 'transcribing'}
-      aria-label={recording ? 'إيقاف التسجيل' : 'ابدأ التسجيل'}
-      aria-pressed={recording}
-    >
-      {state.kind === 'transcribing' ? (
-        <div className={s.spinner} />
-      ) : state.kind === 'inserted' ? (
-        <CheckIcon />
-      ) : state.kind === 'error' ? (
-        <WarnIcon />
-      ) : recording ? (
-        // A stop square rather than a microphone: the button's *action* has changed, and an
-        // unchanged glyph is exactly what made the recording state unreadable before.
-        <StopIcon />
-      ) : (
-        <MicIcon />
-      )}
-    </button>
-  )
-}
-
-const LABELS: Record<PillState['kind'], string> = {
-  idle: 'اضغط للتسجيل',
-  recording: 'بيسمع…',
-  transcribing: 'بيفرّغ…',
-  inserted: 'اتكتب ✓',
-  error: '',
-  manualPaste: '',
-}
-
-function Status({ state }: { state: PillState }) {
-  return (
-    <div className={s.status}>
-      <span className={[s.label, state.kind === 'idle' && s.labelMuted].filter(Boolean).join(' ')}>
-        {state.kind === 'error' ? state.message : LABELS[state.kind]}
-      </span>
-      {state.kind === 'recording' && <Meter levels={state.levels} />}
-    </div>
-  )
-}
-
-const BAR_COUNT = 14 // must match METER_BARS in app.rs
-
-/** Live input level, so it is obvious the microphone is actually hearing something. */
-function Meter({ levels }: { levels: number[] }) {
-  const bars = Array.from({ length: BAR_COUNT }, (_, i) => levels[levels.length - BAR_COUNT + i] ?? 0)
-  return (
-    <div className={s.meter} aria-hidden>
-      {bars.map((level, i) => (
-        <span
-          // Positional identity is correct: bars are slots in a scrolling window, not stable
-          // entities, and levels repeat.
-          // biome-ignore lint/suspicious/noArrayIndexKey: fixed-length visual slots
-          key={i}
-          className={s.bar}
-          // Amplified: speech RMS sits low, and a meter that barely moves reads as broken.
-          style={{ height: `${Math.max(2, Math.min(1, level * 3) * 12)}px` }}
-        />
-      ))}
-    </div>
-  )
-}
-
-function ManualPaste({
-  text,
-  onCopy,
-  onPaste,
-}: {
-  text: string
-  onCopy: (text: string) => void
-  onPaste: (text: string) => void
-}) {
-  const [copied, setCopied] = useState(false)
-
-  useEffect(() => {
-    if (!copied) return
-    const t = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(t)
-  }, [copied])
-
-  return (
-    <div className={s.fallback}>
-      <div className={s.transcript}>{text}</div>
-      <div className={s.fallbackActions}>
-        <button
-          type="button"
-          className={s.textButton}
-          onClick={() => {
-            onCopy(text)
-            setCopied(true)
-          }}
-        >
-          {copied ? 'اتنسخ ✓' : 'نسخ'}
-        </button>
-        <button type="button" className={s.textButton} onClick={() => onPaste(text)}>
-          لصق
-        </button>
-      </div>
-    </div>
-  )
+function Glyph({ state }: { state: PillState }) {
+  switch (state.kind) {
+    case 'transcribing':
+      return <div className={s.spinner} />
+    case 'inserted':
+      return <CheckIcon />
+    case 'copied':
+      return <ClipboardIcon />
+    case 'error':
+      return <WarnIcon />
+    case 'recording':
+      // A stop square, not a microphone: the button's action has changed, and an unchanged
+      // glyph is what made the recording state unreadable in the first place.
+      return <StopIcon />
+    default:
+      return <MicIcon />
+  }
 }

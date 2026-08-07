@@ -31,6 +31,12 @@ fn ui_log(message: String) {
     tracing::info!(target: "nutq_lib::ui", "{message}");
 }
 
+/// The webview has started dragging the circle, so stop repositioning it.
+#[tauri::command]
+fn pin_pill(app: State<'_, App>) {
+    app.pin();
+}
+
 #[tauri::command]
 fn dismiss_pill(app: State<'_, App>) {
     app.send(Intent::Cancel);
@@ -115,6 +121,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             toggle_record,
+            pin_pill,
             ui_log,
             dismiss_pill,
             copy_transcript,
@@ -134,6 +141,14 @@ pub fn run() {
                 if hwnd != 0 {
                     if let Err(e) = crate::win::overlay::make_non_activating(hwnd) {
                         tracing::error!("could not make the pill non-activating: {e:#}");
+                    }
+                    // Only now can the window actually reach its configured size: it was
+                    // created before the subclass could lift Windows' ~132 px minimum width.
+                    if let Some(pill) = handle.get_webview_window("pill") {
+                        let side = crate::win::overlay::PILL_LOGICAL_SIZE;
+                        if let Err(e) = pill.set_size(tauri::LogicalSize::new(side, side)) {
+                            tracing::error!("could not resize the pill: {e:#}");
+                        }
                     }
                 }
             }
@@ -157,8 +172,16 @@ pub fn run() {
 
 fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
     let settings = MenuItem::with_id(handle, "settings", "الإعدادات", true, None::<&str>)?;
+    let help = MenuItem::with_id(handle, "help", "مساعدة", true, None::<&str>)?;
+    let recenter = MenuItem::with_id(
+        handle,
+        "recenter",
+        "رجّع المكان التلقائي",
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(handle, "quit", "خروج", true, None::<&str>)?;
-    let menu = Menu::with_items(handle, &[&settings, &quit])?;
+    let menu = Menu::with_items(handle, &[&settings, &help, &recenter, &quit])?;
 
     // A purpose-drawn 32 px glyph rather than the 128 px app icon: Windows renders the tray at
     // 16 px, and downscaling a detailed logo there just produces mush.
@@ -171,8 +194,13 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
         .tooltip("نُطق")
         .menu(&menu)
         .on_menu_event(|handle, event| match event.id().as_ref() {
-            "settings" => {
-                let _ = open_window("settings".into(), handle.clone());
+            "settings" | "help" => {
+                let _ = open_window(event.id().as_ref().to_string(), handle.clone());
+            }
+            "recenter" => {
+                if let Some(app) = handle.try_state::<App>() {
+                    app.unpin();
+                }
             }
             "quit" => handle.exit(0),
             _ => {}
