@@ -1,0 +1,571 @@
+//! The orchestrator.
+//!
+//! Everything that can start, stop, or complete a recording — the focus watcher, the keyboard
+//! hook, the audio thread, the engine worker, the pill's own buttons — funnels into **one
+//! channel** consumed by **one brain thread** that owns the [`SessionMachine`]. Nothing else
+//! holds recording state, so there is no lock ordering to get wrong and no window in which two
+//! inputs can both believe they started the recording.
+//!
+//! The machine returns [`Effect`]s; this module is what carries them out.
+
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::audio::capture::{Event as AudioEvent, Recorder};
+use crate::audio::pcm_to_wav;
+use crate::engine::audar::AudarEngine;
+use crate::engine::whisper::WhisperEngine;
+use crate::engine::{Decision, FailureKind, FallbackPolicy, Lang, SttEngine};
+use crate::session::{
+    AbortReason, AdapterKind, Effect, InitiationMode, Intent, SessionId, SessionMachine,
+    MAX_RECORDING,
+};
+use crate::settings::{Paths, Settings};
+use crate::win::inject::{choose_strategy, Strategy};
+use crate::win::overlay;
+use crate::win::watcher::{FocusEvent, ScreenRect};
+
+/// What the pill renders. Mirrors the `PillState` union in the frontend.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PillState {
+    Idle,
+    Recording { levels: Vec<f32> },
+    Transcribing,
+    Inserted,
+    Error { message: String },
+    ManualPaste { text: String },
+}
+
+/// Work handed to the engine thread, which is the only place blocking inference happens.
+enum Job {
+    Transcribe {
+        session: SessionId,
+        wav: Vec<u8>,
+        lang: Lang,
+    },
+}
+
+pub struct App {
+    intents: Sender<Intent>,
+    settings: Arc<RwLock<Settings>>,
+    /// Where the recording target's rect was, so the pill can be placed without re-querying UIA.
+    handle: AppHandle,
+}
+
+impl App {
+    /// Queue an intent from anywhere. Never blocks on the brain thread.
+    pub fn send(&self, intent: Intent) {
+        let _ = self.intents.send(intent);
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().expect("settings lock poisoned").clone()
+    }
+
+    pub fn update_settings(&self, next: Settings) -> Result<()> {
+        next.save()?;
+        *self.settings.write().expect("settings lock poisoned") = next;
+        Ok(())
+    }
+
+    pub fn handle(&self) -> &AppHandle {
+        &self.handle
+    }
+}
+
+/// Start every background thread and return the handle the Tauri commands talk to.
+pub fn start(handle: AppHandle) -> Result<App> {
+    let settings = Arc::new(RwLock::new(Settings::load()));
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .context("executable has no parent directory")?
+        .to_path_buf();
+    let paths = Paths::discover(&exe_dir);
+    tracing::info!("resources at {}", paths.root.display());
+
+    let (intent_tx, intent_rx) = mpsc::channel::<Intent>();
+
+    // --- audio ---------------------------------------------------------------------------
+    // Moved wholesale into the brain thread, which both commands it and drains its events.
+    let recorder = Recorder::spawn().context("starting audio capture")?;
+
+    // The anchor rectangle travels beside the focus intent rather than inside it: the session
+    // machine has no business knowing about screen coordinates.
+    let anchor: Arc<RwLock<Option<ScreenRect>>> = Arc::new(RwLock::new(None));
+
+    // --- focus watcher -------------------------------------------------------------------
+    {
+        let intents = intent_tx.clone();
+        let settings = Arc::clone(&settings);
+        let anchor = Arc::clone(&anchor);
+        let watcher = crate::win::watcher::FocusWatcher::spawn(move |event| {
+            if let FocusEvent::Editable { rect, .. } = &event {
+                if let Ok(mut slot) = anchor.write() {
+                    *slot = Some(*rect);
+                }
+            }
+            let cfg = settings.read().map(|s| s.clone()).unwrap_or_default();
+            let _ = intents.send(focus_intent(event, &cfg));
+        });
+        match watcher {
+            // Leaked deliberately: the watcher lives for the whole process, and dropping it
+            // would unhook focus detection.
+            Ok(w) => std::mem::forget(w),
+            Err(e) => tracing::error!("focus detection unavailable: {e:#}"),
+        }
+    }
+
+    // --- hotkey --------------------------------------------------------------------------
+    {
+        let (edge_tx, edge_rx) = mpsc::channel();
+        let chord = crate::win::hotkey::Chord::new(
+            settings.read().map(|s| s.hotkey_chord.clone()).unwrap_or_default(),
+        );
+        tracing::info!(chord = %chord.describe(), keys = ?chord.keys().collect::<Vec<_>>(), "hold-to-talk chord");
+        match crate::win::hotkey::KeyboardHook::install(chord, edge_tx) {
+            Ok(hook) => {
+                std::mem::forget(hook);
+                let intents = intent_tx.clone();
+                let settings = Arc::clone(&settings);
+                std::thread::Builder::new()
+                    .name("nutq-hotkey-pump".into())
+                    .spawn(move || {
+                        while let Ok(edge) = edge_rx.recv() {
+                            tracing::info!(?edge, "hotkey edge");
+                            let mode = settings
+                                .read()
+                                .map(|s| s.hotkey_mode)
+                                .unwrap_or(crate::settings::HotkeyMode::Hold);
+                            if let Some(intent) = hotkey_intent(edge, mode) {
+                                let _ = intents.send(intent);
+                            }
+                        }
+                    })
+                    .context("spawning the hotkey pump")?;
+            }
+            Err(e) => tracing::error!("hotkey unavailable: {e:#}"),
+        }
+    }
+
+    // --- engines -------------------------------------------------------------------------
+    let (job_tx, job_rx) = mpsc::channel::<Job>();
+    {
+        let settings = Arc::clone(&settings);
+        let paths = paths.clone();
+        let intents = intent_tx.clone();
+        std::thread::Builder::new()
+            .name("nutq-engine".into())
+            .spawn(move || engine_thread(job_rx, intents, settings, paths))
+            .context("spawning the engine worker")?;
+    }
+
+    // --- the brain -----------------------------------------------------------------------
+    {
+        let settings = Arc::clone(&settings);
+        let handle = handle.clone();
+        let intents = intent_tx.clone();
+        std::thread::Builder::new()
+            .name("nutq-brain".into())
+            .spawn(move || brain_thread(intent_rx, intents, handle, settings, recorder, job_tx, anchor))
+            .context("spawning the orchestrator")?;
+    }
+
+    Ok(App {
+        intents: intent_tx,
+        settings,
+        handle,
+    })
+}
+
+/// Owns the session machine and applies its effects. Single-threaded by construction.
+#[allow(clippy::too_many_arguments)]
+fn brain_thread(
+    intents: mpsc::Receiver<Intent>,
+    self_tx: Sender<Intent>,
+    handle: AppHandle,
+    settings: Arc<RwLock<Settings>>,
+    recorder: Recorder,
+    jobs: Sender<Job>,
+    anchor: Arc<RwLock<Option<ScreenRect>>>,
+) {
+    let auto_show = settings.read().map(|s| s.auto_show).unwrap_or(true);
+    let mut machine = SessionMachine::new(auto_show);
+    let mut levels: Vec<f32> = Vec::new();
+    let mut deadline: Option<(SessionId, Instant)> = None;
+
+    loop {
+        // Pump both channels plus the duration watchdog on one loop, so nothing needs a lock.
+        let intent = match intents.recv_timeout(Duration::from_millis(50)) {
+            Ok(i) => Some(i),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+
+        while let Ok(event) = recorder.events.try_recv() {
+            match event {
+                AudioEvent::Level(l) => {
+                    levels.push(l);
+                    if levels.len() > 64 {
+                        levels.drain(..levels.len() - 64);
+                    }
+                    emit(&handle, PillState::Recording { levels: levels.clone() });
+                }
+                AudioEvent::Captured { pcm, had_speech } => {
+                    if let Some(session) = machine.current_session() {
+                        let samples = if had_speech { pcm.len() } else { 0 };
+                        if had_speech {
+                            match pcm_to_wav(&pcm) {
+                                Ok(wav) => {
+                                    let lang =
+                                        settings.read().map(|s| s.language).unwrap_or_default();
+                                    let _ = jobs.send(Job::Transcribe { session, wav, lang });
+                                }
+                                Err(e) => {
+                                    let _ = self_tx.send(Intent::TranscriptFailed {
+                                        session,
+                                        error: e.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                        let _ = self_tx.send(Intent::CaptureFinished { session, samples });
+                    }
+                }
+                AudioEvent::MaxDurationReached => {
+                    if let Some(session) = machine.current_session() {
+                        let _ = self_tx.send(Intent::MaxDurationReached { session });
+                    }
+                }
+                AudioEvent::Error(e) => {
+                    tracing::error!("audio: {e}");
+                    emit(&handle, PillState::Error { message: e });
+                }
+            }
+        }
+
+        // Watchdog: a lost key-up (lock screen, UAC, hook removal) must not record forever.
+        if let Some((session, at)) = deadline {
+            if Instant::now() >= at {
+                deadline = None;
+                let _ = self_tx.send(Intent::MaxDurationReached { session });
+            }
+        }
+
+        let Some(intent) = intent else { continue };
+
+        let before = machine.state();
+        let effect = machine.handle(intent);
+        if !matches!(effect, Effect::None) {
+            tracing::info!(?before, after = ?machine.state(), ?effect, "transition");
+        }
+        match effect {
+            Effect::None => {}
+            Effect::ShowPill => {
+                match anchor.read().ok().and_then(|a| *a) {
+                    Some(rect) => {
+                        tracing::info!(?rect, "showing pill");
+                        show_pill(&handle, rect);
+                    }
+                    None => tracing::warn!("ShowPill with no anchor recorded"),
+                }
+                emit(&handle, PillState::Idle);
+                let _ = recorder.arm();
+            }
+            Effect::HidePill => {
+                tracing::info!("hiding pill");
+                hide_pill(&handle);
+                let _ = recorder.disarm();
+            }
+            Effect::StartCapture(session) => {
+                levels.clear();
+                deadline = Some((session, Instant::now() + MAX_RECORDING));
+                let _ = recorder.arm();
+                let _ = recorder.start();
+                emit(&handle, PillState::Recording { levels: Vec::new() });
+            }
+            Effect::StopCapture(_) => {
+                deadline = None;
+                let _ = recorder.stop();
+            }
+            Effect::Transcribe(_) => emit(&handle, PillState::Transcribing),
+            Effect::ValidateTarget(session) => {
+                // The machine's frozen target, never the brain's running one: `target` tracks
+                // whatever has focus *now*, which is exactly what must not receive the text.
+                let still_valid = machine
+                    .recording_target()
+                    .is_some_and(crate::win::watcher::is_still_focused);
+                let _ = self_tx.send(Intent::TargetValidated {
+                    session,
+                    still_valid,
+                });
+            }
+            Effect::Insert { session, text } => {
+                let frozen = machine.recording_target().cloned();
+                let adapter = frozen.as_ref().map_or(AdapterKind::Unknown, |t| t.adapter);
+                let override_for_app = frozen.as_ref().and_then(|t| {
+                    settings.read().ok()?.injection_override(&t.class_name)
+                });
+                match deliver(&handle, &text, adapter, override_for_app) {
+                    Ok(true) => {
+                        emit(&handle, PillState::Inserted);
+                        let _ = self_tx.send(Intent::InsertFinished { session });
+                    }
+                    Ok(false) | Err(_) => {
+                        // Could not type it; do not silently lose the words.
+                        emit(&handle, PillState::ManualPaste { text });
+                        let _ = self_tx.send(Intent::InsertFinished { session });
+                    }
+                }
+            }
+            Effect::OfferManualPaste { text, .. } => {
+                emit(&handle, PillState::ManualPaste { text });
+            }
+            Effect::Abort { reason, .. } => {
+                deadline = None;
+                let _ = recorder.stop();
+                emit(&handle, abort_state(&reason));
+            }
+        }
+    }
+}
+
+fn abort_state(reason: &AbortReason) -> PillState {
+    match reason {
+        // Silence is the common case — the user tapped by mistake. Not worth an error banner.
+        AbortReason::NoSpeechDetected | AbortReason::UserCancelled => PillState::Idle,
+        AbortReason::MaxDurationReached => PillState::Error {
+            message: "التسجيل طويل أوي".into(),
+        },
+        AbortReason::EngineFailed(e) => PillState::Error { message: e.clone() },
+        AbortReason::TargetLost => PillState::Idle,
+    }
+}
+
+/// Deliver text using the ladder. Returns whether it actually landed.
+fn deliver(
+    handle: &AppHandle,
+    text: &str,
+    adapter: AdapterKind,
+    override_for_app: Option<Strategy>,
+) -> Result<bool> {
+    match choose_strategy(adapter, text, override_for_app) {
+        Strategy::Unicode => {
+            crate::win::inject::type_unicode(text)?;
+            Ok(true)
+        }
+        Strategy::ClipboardPaste => {
+            let hwnd = pill_hwnd(handle).unwrap_or(0);
+            crate::win::inject::paste_via_clipboard(text, hwnd)?;
+            Ok(true)
+        }
+        // Terminals and unrecognised controls are never typed into automatically.
+        Strategy::Manual => Ok(false),
+    }
+}
+
+fn emit(handle: &AppHandle, state: PillState) {
+    let _ = handle.emit("pill-state", state);
+}
+
+fn pill_hwnd(handle: &AppHandle) -> Option<isize> {
+    let window = handle.get_webview_window("pill")?;
+    window.hwnd().ok().map(|h| h.0 as isize)
+}
+
+fn show_pill(handle: &AppHandle, anchor: ScreenRect) {
+    let Some(hwnd) = pill_hwnd(handle) else { return };
+    let work = overlay::monitor_work_area((anchor.left, anchor.top));
+    let (x, y) = overlay::place(anchor, work);
+    let _ = overlay::move_to(hwnd, x, y);
+    let _ = overlay::show_without_activating(hwnd);
+}
+
+fn hide_pill(handle: &AppHandle) {
+    if let Some(hwnd) = pill_hwnd(handle) {
+        overlay::hide(hwnd);
+    }
+}
+
+/// Runs transcription. Blocking by nature, which is exactly why it is not on the brain thread.
+fn engine_thread(
+    jobs: mpsc::Receiver<Job>,
+    intents: Sender<Intent>,
+    settings: Arc<RwLock<Settings>>,
+    paths: Paths,
+) {
+    let cfg = settings.read().map(|s| s.clone()).unwrap_or_default();
+    let mut audar = AudarEngine::new(
+        paths.llama_server(),
+        paths.audar_model(cfg.quantization),
+        paths.mmproj(),
+        paths.logs(),
+        cfg.gpu_layers,
+    );
+    let mut whisper = WhisperEngine::new(
+        paths.whisper_server(),
+        paths.whisper_model(),
+        paths.logs(),
+        cfg.whisper_threads,
+    );
+    let mut policy = FallbackPolicy::default();
+
+    while let Ok(job) = jobs.recv() {
+        let Job::Transcribe { session, wav, lang } = job;
+
+        let started = Instant::now();
+        let result = if policy.primary_healthy() {
+            match audar.transcribe(&wav, lang) {
+                Ok(text) => {
+                    policy.on_primary_success();
+                    Ok(text)
+                }
+                Err(e) => {
+                    tracing::warn!("audar failed: {e:#}");
+                    let kind = classify_failure(&e);
+                    // Retry *this* recording rather than making the user say it again.
+                    match policy.on_primary_failure(kind) {
+                        Decision::RetryOnFallback => {
+                            // Free the GPU before the fallback needs it.
+                            let _ = audar.shutdown();
+                            whisper.transcribe(&wav, lang)
+                        }
+                        Decision::GiveUp => Err(e),
+                    }
+                }
+            }
+        } else {
+            whisper.transcribe(&wav, lang)
+        };
+
+        match result {
+            Ok(text) => {
+                tracing::info!("transcribed in {:?}", started.elapsed());
+                let _ = intents.send(Intent::TranscriptReady { session, text });
+            }
+            Err(e) => {
+                let _ = intents.send(Intent::TranscriptFailed {
+                    session,
+                    error: format!("{e:#}"),
+                });
+            }
+        }
+    }
+}
+
+fn classify_failure(error: &anyhow::Error) -> FailureKind {
+    let text = format!("{error:#}").to_lowercase();
+    if text.contains("exited") || text.contains("not running") || text.contains("missing") {
+        FailureKind::Unavailable
+    } else {
+        FailureKind::Retryable
+    }
+}
+
+/// Translate a focus event into the intent the machine understands.
+pub fn focus_intent(event: FocusEvent, settings: &Settings) -> Intent {
+    match event {
+        FocusEvent::Editable { target, .. } => {
+            // The blocklist is applied here rather than in the classifier, because it is a user
+            // preference rather than a fact about the control.
+            if settings.is_blocked(&target.class_name) {
+                Intent::FocusLost
+            } else {
+                Intent::FocusGained(target)
+            }
+        }
+        FocusEvent::NotEditable => Intent::FocusLost,
+    }
+}
+
+/// Map a hotkey edge onto a start/stop intent for the configured mode.
+pub fn hotkey_intent(edge: crate::win::hotkey::Edge, mode: crate::settings::HotkeyMode) -> Option<Intent> {
+    use crate::settings::HotkeyMode;
+    use crate::win::hotkey::Edge;
+    match (mode, edge) {
+        (HotkeyMode::Hold, Edge::Engaged) => {
+            Some(Intent::StartRequested(InitiationMode::HoldHotkey))
+        }
+        (HotkeyMode::Hold, Edge::Released) => {
+            Some(Intent::StopRequested(InitiationMode::HoldHotkey))
+        }
+        // In toggle mode only the press matters; the release is noise.
+        (HotkeyMode::Toggle, Edge::Engaged) => {
+            Some(Intent::StartRequested(InitiationMode::ToggleHotkey))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::TargetFingerprint;
+    use crate::settings::HotkeyMode;
+    use crate::win::hotkey::Edge;
+
+    #[test]
+    fn hold_mode_maps_both_edges() {
+        assert!(matches!(
+            hotkey_intent(Edge::Engaged, HotkeyMode::Hold),
+            Some(Intent::StartRequested(InitiationMode::HoldHotkey))
+        ));
+        assert!(matches!(
+            hotkey_intent(Edge::Released, HotkeyMode::Hold),
+            Some(Intent::StopRequested(InitiationMode::HoldHotkey))
+        ));
+    }
+
+    #[test]
+    fn toggle_mode_ignores_the_release() {
+        assert!(hotkey_intent(Edge::Released, HotkeyMode::Toggle).is_none());
+        assert!(matches!(
+            hotkey_intent(Edge::Engaged, HotkeyMode::Toggle),
+            Some(Intent::StartRequested(InitiationMode::ToggleHotkey))
+        ));
+    }
+
+    #[test]
+    fn a_blocked_app_is_treated_as_no_editable_focus() {
+        let mut settings = Settings::default();
+        settings.app_blocklist.push("Edit".into());
+        let target = TargetFingerprint {
+            hwnd: 1,
+            pid: 2,
+            runtime_id: vec![],
+            class_name: "Edit".into(),
+            adapter: AdapterKind::Win32Edit,
+        };
+        let event = FocusEvent::Editable {
+            target,
+            rect: ScreenRect { left: 0, top: 0, right: 200, bottom: 24 },
+        };
+        assert!(matches!(focus_intent(event, &settings), Intent::FocusLost));
+    }
+
+    #[test]
+    fn silence_and_cancellation_return_to_idle_without_an_error_banner() {
+        assert!(matches!(
+            abort_state(&AbortReason::NoSpeechDetected),
+            PillState::Idle
+        ));
+        assert!(matches!(abort_state(&AbortReason::UserCancelled), PillState::Idle));
+    }
+
+    #[test]
+    fn a_dead_sidecar_is_classified_as_unavailable() {
+        let e = anyhow::anyhow!("audar exited with code 1 before becoming ready");
+        assert_eq!(classify_failure(&e), FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn a_timeout_is_retryable_rather_than_fatal() {
+        let e = anyhow::anyhow!("operation timed out");
+        assert_eq!(classify_failure(&e), FailureKind::Retryable);
+    }
+}

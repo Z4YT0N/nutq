@@ -468,3 +468,24 @@ mod tests {
         assert_eq!(process_name(0), None);
     }
 }
+
+/// Whether `target` is *still* the focused element.
+///
+/// The guard against the worst failure mode in the whole tool: transcription takes seconds, and
+/// in that time the user may have alt-tabbed into a different chat, a different document, or a
+/// password box. Typing there would be unrecoverable, so insertion is conditional on this
+/// returning true — and it compares the UIA runtime id, not just the HWND, because one window
+/// holds many fields.
+pub fn is_still_focused(target: &TargetFingerprint) -> bool {
+    let Ok(uia) = Uia::new() else { return false };
+    match uia.focused_facts() {
+        Ok(Some((_, _, runtime_id, pid, hwnd))) => {
+            if !target.runtime_id.is_empty() && !runtime_id.is_empty() {
+                return runtime_id == target.runtime_id;
+            }
+            // Some providers do not give a stable runtime id; fall back to window identity.
+            hwnd == target.hwnd && pid == target.pid
+        }
+        _ => false,
+    }
+}

@@ -15,7 +15,7 @@
 use crate::session::AdapterKind;
 
 /// How to deliver text to a particular control.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Strategy {
     /// One `SendInput` event per UTF-16 code unit. Clipboard untouched.
     Unicode,
@@ -70,7 +70,7 @@ pub fn utf16_units(text: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-pub use imp::{paste_via_clipboard, type_unicode};
+pub use imp::{copy_to_clipboard, paste_via_clipboard, type_unicode};
 
 #[cfg(windows)]
 mod imp {
@@ -209,13 +209,37 @@ mod imp {
         }
     }
 
+    /// Put `text` on the clipboard and leave it there.
+    ///
+    /// Used for the explicit Copy button, where restoring the previous contents a moment later
+    /// would defeat the point. The privacy exclusion formats still apply.
+    pub fn copy_to_clipboard(text: &str, owner: isize) -> Result<()> {
+        let owner = HWND(owner as *mut core::ffi::c_void);
+        open_clipboard(owner)?;
+        let result = (|| -> Result<()> {
+            unsafe {
+                EmptyClipboard().context("EmptyClipboard")?;
+                let handle = alloc_utf16(text)?;
+                SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(handle.0)))
+                    .context("SetClipboardData")?;
+                set_privacy_formats();
+            }
+            Ok(())
+        })();
+        unsafe {
+            let _ = CloseClipboard();
+        }
+        result
+    }
+
     /// Put `text` on the clipboard, send Ctrl+V, then try to put back what was there.
     ///
     /// Returns whether the previous clipboard text was successfully restored. It is a *best
     /// effort*: only `CF_UNICODETEXT` is preserved, and restoration is skipped entirely if the
     /// clipboard changed underneath us, because overwriting something the user copied in the
     /// meantime is worse than leaving our transcript there.
-    pub fn paste_via_clipboard(text: &str, owner: HWND) -> Result<bool> {
+    pub fn paste_via_clipboard(text: &str, owner: isize) -> Result<bool> {
+        let owner = HWND(owner as *mut core::ffi::c_void);
         let previous = read_clipboard_text(owner);
 
         open_clipboard(owner)?;

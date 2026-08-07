@@ -290,3 +290,158 @@ mod tests {
         assert_eq!(Chord::default_hold().describe(), "Left Ctrl + Left Win");
     }
 }
+
+#[cfg(windows)]
+pub use imp::KeyboardHook;
+
+#[cfg(windows)]
+mod imp {
+    use super::{Chord, ChordTracker, Edge};
+    use anyhow::{anyhow, Context, Result};
+    use std::sync::mpsc::Sender;
+    use std::sync::{Mutex, OnceLock};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
+        WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    /// State the hook callback needs. A `Mutex` is acceptable here only because every operation
+    /// under it is a set insert and a comparison — the callback must return in microseconds or
+    /// Windows removes the hook.
+    struct HookState {
+        chord: Chord,
+        tracker: ChordTracker,
+        tx: Sender<Edge>,
+    }
+
+    static STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
+
+    /// Installs a low-level keyboard hook on a dedicated message-loop thread.
+    ///
+    /// `WH_KEYBOARD_LL` requires the installing thread to pump messages; without a loop the hook
+    /// is never called at all.
+    pub struct KeyboardHook {
+        thread_id: u32,
+        _thread: std::thread::JoinHandle<()>,
+    }
+
+    impl KeyboardHook {
+        pub fn install(chord: Chord, tx: Sender<Edge>) -> Result<Self> {
+            STATE
+                .set(Mutex::new(HookState {
+                    chord,
+                    tracker: ChordTracker::default(),
+                    tx,
+                }))
+                .map_err(|_| anyhow!("a keyboard hook is already installed"))?;
+
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let thread = std::thread::Builder::new()
+                .name("nutq-hotkey".into())
+                .spawn(move || hook_thread(ready_tx))
+                .context("spawning the hotkey thread")?;
+
+            let thread_id = ready_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .context("the hotkey thread never reported ready")?;
+            if thread_id == 0 {
+                return Err(anyhow!("SetWindowsHookExW failed"));
+            }
+            Ok(Self {
+                thread_id,
+                _thread: thread,
+            })
+        }
+
+        /// Change the chord without reinstalling the hook.
+        pub fn set_chord(chord: Chord) {
+            if let Some(state) = STATE.get() {
+                if let Ok(mut s) = state.lock() {
+                    s.tracker.reset();
+                    s.chord = chord;
+                }
+            }
+        }
+
+        /// Drop every held key. Call on session lock, resume, or anything else that can swallow
+        /// a key-up and otherwise leave a recording stuck on.
+        pub fn reset() {
+            if let Some(state) = STATE.get() {
+                if let Ok(mut s) = state.lock() {
+                    if s.tracker.reset() == Edge::Released {
+                        let _ = s.tx.send(Edge::Released);
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for KeyboardHook {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn hook_thread(ready: Sender<u32>) {
+        unsafe {
+            // hMod must be NULL for WH_KEYBOARD_LL when the procedure lives in this process:
+            // low-level hooks are called on the installing thread, never injected elsewhere.
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_proc), None, 0);
+            let Ok(hook) = hook else {
+                let _ = ready.send(0);
+                return;
+            };
+            let _ = ready.send(GetCurrentThreadId());
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        }
+    }
+
+    /// Runs on every keystroke system-wide. Does the minimum and always passes the key through —
+    /// swallowing the chord would break those keys everywhere else in Windows.
+    unsafe extern "system" fn low_level_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let vk = info.vkCode as u16;
+            let edge = match wparam.0 as u32 {
+                WM_KEYDOWN | WM_SYSKEYDOWN => STATE
+                    .get()
+                    .and_then(|s| s.lock().ok())
+                    .map(|mut s| {
+                        let chord = s.chord.clone();
+                        s.tracker.key_down(&chord, vk)
+                    }),
+                WM_KEYUP | WM_SYSKEYUP => STATE
+                    .get()
+                    .and_then(|s| s.lock().ok())
+                    .map(|mut s| {
+                        let chord = s.chord.clone();
+                        s.tracker.key_up(&chord, vk)
+                    }),
+                _ => None,
+            };
+            if let Some(edge) = edge {
+                if edge != Edge::None {
+                    if let Some(state) = STATE.get() {
+                        if let Ok(s) = state.lock() {
+                            // Send, never block: the receiver doing real work must not stall the
+                            // keyboard for the whole system.
+                            let _ = s.tx.send(edge);
+                        }
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}

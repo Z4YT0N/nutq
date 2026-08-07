@@ -238,6 +238,14 @@ impl SessionMachine {
         self.active.as_ref().map(|a| a.id)
     }
 
+    /// The target frozen when recording started — **not** whatever has focus now.
+    ///
+    /// The distinction is the whole point: focus moves during transcription, and inserting into
+    /// the newly focused window is how dictation ends up in the wrong chat.
+    pub fn recording_target(&self) -> Option<&TargetFingerprint> {
+        self.active.as_ref().and_then(|a| a.target.as_ref())
+    }
+
     pub fn pill_visible(&self) -> bool {
         self.pill_visible
     }
@@ -492,6 +500,20 @@ mod tests {
         m.handle(Intent::TranscriptReady { session: id, text: "مرحبا".into() });
         let effect = m.handle(Intent::TargetValidated { session: id, still_valid: true });
         (id, effect)
+    }
+
+    #[test]
+    fn the_recording_target_is_frozen_at_start_not_read_at_insert_time() {
+        let mut m = SessionMachine::default();
+        m.handle(Intent::FocusGained(target(AdapterKind::Win32Edit)));
+        m.handle(Intent::StartRequested(InitiationMode::Pill));
+        // User clicks into a different app mid-recording.
+        m.handle(Intent::FocusGained(other_target()));
+        assert_eq!(
+            m.recording_target().map(|t| t.hwnd),
+            Some(0x1234),
+            "the destination must still be the field the user was dictating into"
+        );
     }
 
     #[test]

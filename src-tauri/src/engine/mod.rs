@@ -8,7 +8,7 @@ use anyhow::Result;
 
 /// Which language the user is dictating. Audar and Whisper take this differently — Audar via its
 /// prompt, Whisper via a language code — so it stays abstract here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 pub enum Lang {
     Arabic,
     English,

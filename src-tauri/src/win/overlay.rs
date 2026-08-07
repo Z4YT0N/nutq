@@ -66,7 +66,8 @@ mod imp {
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW,
         SW_HIDE, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
@@ -125,6 +126,10 @@ mod imp {
 
     /// Show without activating. Deliberately not Tauri's `show()`, which routes through
     /// `ShowWindow(SW_SHOW)` and will hand the window focus.
+    ///
+    /// `SWP_NOMOVE` matters as much as the rest: this is called straight after [`move_to`], and
+    /// without it the zeros below are taken as a position and the pill jumps to the top-left
+    /// corner of the screen instead of appearing beside the text field.
     pub fn show_without_activating(hwnd: isize) -> Result<()> {
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
@@ -135,7 +140,7 @@ mod imp {
                 0,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
             .context("SetWindowPos(SHOWWINDOW)")
         }
