@@ -258,6 +258,13 @@ fn open_stream() -> Result<(cpal::Stream, Receiver<Vec<i16>>)> {
 
     let in_rate = config.sample_rate().0;
     let channels = config.channels() as usize;
+    tracing::info!(
+        device = device.name().unwrap_or_default(),
+        in_rate,
+        channels,
+        format = ?config.sample_format(),
+        "input device"
+    );
     let (tx, rx) = mpsc::channel();
 
     let mut resampler = Resampler::new(in_rate, SAMPLE_RATE);

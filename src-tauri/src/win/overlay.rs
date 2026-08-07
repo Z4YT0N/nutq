@@ -17,8 +17,8 @@
 use super::watcher::ScreenRect;
 
 /// Pill dimensions, matching `tauri.conf.json`.
-pub const PILL_WIDTH: i32 = 220;
-pub const PILL_HEIGHT: i32 = 108;
+pub const PILL_WIDTH: i32 = 216;
+pub const PILL_HEIGHT: i32 = 62;
 
 /// Gap between the text field and the pill.
 const MARGIN: i32 = 8;

@@ -13,7 +13,7 @@ const stroke = {
 
 export function MicIcon() {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden>
       <path {...stroke} fill="currentColor" d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z" />
       <path {...stroke} d="M5 11a7 7 0 0 0 14 0M12 18v3" />
     </svg>
@@ -22,7 +22,7 @@ export function MicIcon() {
 
 export function GearIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden>
+    <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden>
       <circle {...stroke} cx="12" cy="12" r="3.2" />
       <path
         {...stroke}
@@ -34,10 +34,18 @@ export function GearIcon() {
 
 export function HelpIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden>
+    <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden>
       <circle {...stroke} cx="12" cy="12" r="9" />
       <path {...stroke} d="M9.2 9.2a2.8 2.8 0 1 1 3.7 2.66c-.55.2-.9.73-.9 1.32v.32" />
       <path {...stroke} d="M12 17h.01" />
+    </svg>
+  )
+}
+
+export function StopIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
+      <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
     </svg>
   )
 }
@@ -52,7 +60,7 @@ export function CloseIcon() {
 
 export function CheckIcon() {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden>
       <path {...stroke} strokeWidth={2.4} d="M4.5 12.5l5 5 10-10" />
     </svg>
   )
@@ -60,7 +68,7 @@ export function CheckIcon() {
 
 export function WarnIcon() {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden>
       <path {...stroke} d="M12 4.5L2.8 20h18.4z" />
       <path {...stroke} d="M12 10v4M12 17.2h.01" />
     </svg>

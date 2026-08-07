@@ -152,8 +152,14 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(handle, "quit", "خروج", true, None::<&str>)?;
     let menu = Menu::with_items(handle, &[&settings, &quit])?;
 
+    // A purpose-drawn 32 px glyph rather than the 128 px app icon: Windows renders the tray at
+    // 16 px, and downscaling a detailed logo there just produces mush.
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-idle.png"))
+        .expect("the tray icon is compiled in");
+
     TrayIconBuilder::with_id("nutq")
-        .icon(handle.default_window_icon().cloned().expect("bundled icon"))
+        .icon(icon)
+        .icon_as_template(false)
         .tooltip("نُطق")
         .menu(&menu)
         .on_menu_event(|handle, event| match event.id().as_ref() {

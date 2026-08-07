@@ -1,0 +1,163 @@
+/* Ordinary windows, unlike the pill: they need their own opaque background. The global
+   stylesheet keeps `body` transparent so the pill can be a floating shape, which is exactly why
+   these pages have to paint their own — otherwise light text lands on the compositor's white
+   and the window looks empty. */
+
+.page {
+  min-height: 100%;
+  padding: 22px 24px 32px;
+  background: #1f1f1f;
+  color: #e8eaed;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #333;
+}
+
+.title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.saved,
+.savedOn {
+  font-size: 11.5px;
+  color: #3ddc84;
+  transition: opacity 250ms ease;
+}
+
+.saved {
+  opacity: 0;
+}
+
+.savedOn {
+  opacity: 1;
+}
+
+.section {
+  margin-bottom: 26px;
+}
+
+.sectionTitle {
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8a8a8a;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 0;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.rowText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.label {
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #8a8a8a;
+}
+
+.control {
+  flex: 0 0 auto;
+}
+
+.select,
+.number,
+.textarea {
+  padding: 6px 9px;
+  border: 1px solid #4a4a4a;
+  border-radius: 7px;
+  background: #2b2b2b;
+  color: #e8eaed;
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.select:focus-visible,
+.number:focus-visible,
+.textarea:focus-visible,
+.range:focus-visible,
+.checkbox:focus-visible {
+  outline: 2px solid #3ddc84;
+  outline-offset: 2px;
+}
+
+.number {
+  width: 68px;
+}
+
+.textarea {
+  width: 220px;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.range {
+  width: 150px;
+  accent-color: #3ddc84;
+}
+
+.checkbox {
+  width: 17px;
+  height: 17px;
+  accent-color: #3ddc84;
+  cursor: pointer;
+}
+
+.chord {
+  padding: 5px 9px;
+  border: 1px solid #4a4a4a;
+  border-radius: 6px;
+  background: #2b2b2b;
+  color: #e8eaed;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  /* A shortcut is always written left-to-right, even in an RTL page. */
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.muted {
+  color: #8a8a8a;
+}
+
+.error {
+  padding: 12px 14px;
+  border: 1px solid #5c2b2b;
+  border-radius: 8px;
+  background: #2e1f1f;
+  color: #ff8f8f;
+  line-height: 1.5;
+}

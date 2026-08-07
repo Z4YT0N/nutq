@@ -24,7 +24,6 @@ export function PillContainer() {
       onToggleRecord={() => invoke('toggle_record')}
       onOpenSettings={() => invoke('open_window', { label: 'settings' })}
       onOpenHelp={() => invoke('open_window', { label: 'help' })}
-      onClose={() => invoke('dismiss_pill')}
       onCopy={(text) => invoke('copy_transcript', { text })}
       onPaste={(text) => invoke('paste_transcript', { text })}
     />

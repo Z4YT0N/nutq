@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import s from './pill.module.css'
-import { GearIcon, HelpIcon, MicIcon, CloseIcon, CheckIcon, WarnIcon } from './icons'
+import { CheckIcon, GearIcon, HelpIcon, MicIcon, StopIcon, WarnIcon } from './icons'
 
 /**
- * Mirrors `session::State` in the Rust core. The UI never decides what happens next — it
- * emits intents and renders whatever state the core reports back.
+ * Mirrors `session::State` in the Rust core. The UI never decides what happens next — it emits
+ * intents and renders whatever state the core reports back.
  */
 export type PillState =
   | { kind: 'idle' }
@@ -20,82 +20,53 @@ interface PillProps {
   onToggleRecord: () => void
   onOpenSettings: () => void
   onOpenHelp: () => void
-  onClose: () => void
   onCopy: (text: string) => void
   onPaste: (text: string) => void
 }
 
-export function Pill({
-  state,
-  onToggleRecord,
-  onOpenSettings,
-  onOpenHelp,
-  onClose,
-  onCopy,
-  onPaste,
-}: PillProps) {
-  const recording = state.kind === 'recording'
-  const busy = state.kind === 'transcribing'
-
-  return (
-    <div className={s.root}>
-      <div className={s.topRow}>
-        <div className={s.dragHandle} data-tauri-drag-region />
-        <button type="button" className={s.close} onClick={onClose} aria-label="إغلاق">
-          <CloseIcon />
-        </button>
-      </div>
-
-      {state.kind === 'manualPaste' ? (
-        <ManualPaste text={state.text} onCopy={onCopy} onPaste={onPaste} />
-      ) : (
-        <>
-          <div className={s.mainRow}>
-            <button
-              type="button"
-              className={s.sideButton}
-              onClick={onOpenSettings}
-              disabled={recording}
-              aria-label="الإعدادات"
-            >
-              <GearIcon />
-            </button>
-
-            <MicButton state={state} onClick={onToggleRecord} />
-
-            <button
-              type="button"
-              className={s.sideButton}
-              onClick={onOpenHelp}
-              disabled={recording}
-              aria-label="مساعدة"
-            >
-              <HelpIcon />
-            </button>
-          </div>
-
-          {recording && <Meter levels={state.levels} />}
-          {busy && <p className={s.hint}>جاري التفريغ…</p>}
-          {state.kind === 'error' && <p className={s.hint}>{state.message}</p>}
-        </>
-      )}
-    </div>
-  )
-}
-
-function MicButton({ state, onClick }: { state: PillState; onClick: () => void }) {
-  const className = [
-    s.mic,
+export function Pill({ state, onToggleRecord, onOpenSettings, onOpenHelp, onCopy, onPaste }: PillProps) {
+  const rootClass = [
+    s.root,
     state.kind === 'recording' && s.isRecording,
     state.kind === 'transcribing' && s.isBusy,
-    state.kind === 'inserted' && s.isDone,
     state.kind === 'error' && s.isError,
   ]
     .filter(Boolean)
     .join(' ')
 
-  const label =
-    state.kind === 'recording' ? 'إيقاف التسجيل' : state.kind === 'transcribing' ? 'جاري التفريغ' : 'ابدأ التسجيل'
+  return (
+    // The bar itself drags the window; each control stops the event so clicks still land.
+    <div className={rootClass} data-surface="pill" data-tauri-drag-region>
+      <button type="button" className={s.sideButton} onClick={onOpenSettings} aria-label="الإعدادات">
+        <GearIcon />
+      </button>
+
+      <MicButton state={state} onClick={onToggleRecord} />
+
+      {state.kind === 'manualPaste' ? (
+        <ManualPaste text={state.text} onCopy={onCopy} onPaste={onPaste} />
+      ) : (
+        <Status state={state} />
+      )}
+
+      <button type="button" className={s.sideButton} onClick={onOpenHelp} aria-label="مساعدة">
+        <HelpIcon />
+      </button>
+    </div>
+  )
+}
+
+function MicButton({ state, onClick }: { state: PillState; onClick: () => void }) {
+  const recording = state.kind === 'recording'
+  const className = [
+    s.mic,
+    recording && s.micRecording,
+    state.kind === 'transcribing' && s.micBusy,
+    state.kind === 'inserted' && s.micDone,
+    state.kind === 'error' && s.micError,
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   return (
     <button
@@ -103,7 +74,8 @@ function MicButton({ state, onClick }: { state: PillState; onClick: () => void }
       className={className}
       onClick={onClick}
       disabled={state.kind === 'transcribing'}
-      aria-label={label}
+      aria-label={recording ? 'إيقاف التسجيل' : 'ابدأ التسجيل'}
+      aria-pressed={recording}
     >
       {state.kind === 'transcribing' ? (
         <div className={s.spinner} />
@@ -111,6 +83,10 @@ function MicButton({ state, onClick }: { state: PillState; onClick: () => void }
         <CheckIcon />
       ) : state.kind === 'error' ? (
         <WarnIcon />
+      ) : recording ? (
+        // A stop square rather than a microphone: the button's *action* has changed, and an
+        // unchanged glyph is exactly what made the recording state unreadable before.
+        <StopIcon />
       ) : (
         <MicIcon />
       )}
@@ -118,21 +94,42 @@ function MicButton({ state, onClick }: { state: PillState; onClick: () => void }
   )
 }
 
-const BAR_COUNT = 9
+const LABELS: Record<PillState['kind'], string> = {
+  idle: 'اضغط للتسجيل',
+  recording: 'بيسمع…',
+  transcribing: 'بيفرّغ…',
+  inserted: 'اتكتب ✓',
+  error: '',
+  manualPaste: '',
+}
 
-/** Live input level. Bars are driven by RMS values pushed from the Rust capture thread. */
+function Status({ state }: { state: PillState }) {
+  return (
+    <div className={s.status}>
+      <span className={[s.label, state.kind === 'idle' && s.labelMuted].filter(Boolean).join(' ')}>
+        {state.kind === 'error' ? state.message : LABELS[state.kind]}
+      </span>
+      {state.kind === 'recording' && <Meter levels={state.levels} />}
+    </div>
+  )
+}
+
+const BAR_COUNT = 14 // must match METER_BARS in app.rs
+
+/** Live input level, so it is obvious the microphone is actually hearing something. */
 function Meter({ levels }: { levels: number[] }) {
   const bars = Array.from({ length: BAR_COUNT }, (_, i) => levels[levels.length - BAR_COUNT + i] ?? 0)
   return (
     <div className={s.meter} aria-hidden>
       {bars.map((level, i) => (
         <span
-          // Positional identity is correct here: bars are slots in a scrolling window, not
-          // stable entities, and levels can repeat.
+          // Positional identity is correct: bars are slots in a scrolling window, not stable
+          // entities, and levels repeat.
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed-length visual slots
           key={i}
           className={s.bar}
-          style={{ height: `${Math.max(3, Math.min(1, level) * 26)}px` }}
+          // Amplified: speech RMS sits low, and a meter that barely moves reads as broken.
+          style={{ height: `${Math.max(2, Math.min(1, level * 3) * 12)}px` }}
         />
       ))}
     </div>
@@ -158,7 +155,6 @@ function ManualPaste({
 
   return (
     <div className={s.fallback}>
-      <p className={s.hint}>الخانة الأصلية اتغيّرت — النص محفوظ</p>
       <div className={s.transcript}>{text}</div>
       <div className={s.fallbackActions}>
         <button
@@ -172,7 +168,7 @@ function ManualPaste({
           {copied ? 'اتنسخ ✓' : 'نسخ'}
         </button>
         <button type="button" className={s.textButton} onClick={() => onPaste(text)}>
-          لصق هنا
+          لصق
         </button>
       </div>
     </div>

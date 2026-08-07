@@ -42,6 +42,25 @@ pub enum PillState {
     ManualPaste { text: String },
 }
 
+/// How many level samples the meter shows, and how often it is refreshed.
+const METER_BARS: usize = 14;
+const METER_INTERVAL: Duration = Duration::from_millis(50);
+
+impl PillState {
+    /// Just the variant name. Used for logging, so neither the level array nor — more
+    /// importantly — the transcript ever reaches a log file.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Recording { .. } => "recording",
+            Self::Transcribing => "transcribing",
+            Self::Inserted => "inserted",
+            Self::Error { .. } => "error",
+            Self::ManualPaste { .. } => "manualPaste",
+        }
+    }
+}
+
 /// Work handed to the engine thread, which is the only place blocking inference happens.
 enum Job {
     Transcribe {
@@ -197,6 +216,7 @@ fn brain_thread(
     let auto_show = settings.read().map(|s| s.auto_show).unwrap_or(true);
     let mut machine = SessionMachine::new(auto_show);
     let mut levels: Vec<f32> = Vec::new();
+    let mut last_meter = Instant::now();
     let mut deadline: Option<(SessionId, Instant)> = None;
 
     loop {
@@ -211,12 +231,22 @@ fn brain_thread(
             match event {
                 AudioEvent::Level(l) => {
                     levels.push(l);
-                    if levels.len() > 64 {
-                        levels.drain(..levels.len() - 64);
+                    if levels.len() > METER_BARS {
+                        levels.drain(..levels.len() - METER_BARS);
                     }
-                    emit(&handle, PillState::Recording { levels: levels.clone() });
+                    // ~20 Hz is smooth to the eye; the raw rate is a thousand times that.
+                    if last_meter.elapsed() >= METER_INTERVAL {
+                        last_meter = Instant::now();
+                        emit(&handle, PillState::Recording { levels: levels.clone() });
+                    }
                 }
                 AudioEvent::Captured { pcm, had_speech } => {
+                    tracing::info!(
+                        samples = pcm.len(),
+                        seconds = pcm.len() as f32 / crate::audio::SAMPLE_RATE as f32,
+                        had_speech,
+                        "capture finished"
+                    );
                     if let Some(session) = machine.current_session() {
                         let samples = if had_speech { pcm.len() } else { 0 };
                         if had_speech {
@@ -238,6 +268,7 @@ fn brain_thread(
                     }
                 }
                 AudioEvent::MaxDurationReached => {
+                    tracing::warn!("audio worker hit the sample cap");
                     if let Some(session) = machine.current_session() {
                         let _ = self_tx.send(Intent::MaxDurationReached { session });
                     }
@@ -262,7 +293,7 @@ fn brain_thread(
         let before = machine.state();
         let effect = machine.handle(intent);
         if !matches!(effect, Effect::None) {
-            tracing::info!(?before, after = ?machine.state(), ?effect, "transition");
+            tracing::info!(?before, after = ?machine.state(), effect = effect_name(&effect), "transition");
         }
         match effect {
             Effect::None => {}
@@ -284,7 +315,17 @@ fn brain_thread(
             }
             Effect::StartCapture(session) => {
                 levels.clear();
+                last_meter = Instant::now();
                 deadline = Some((session, Instant::now() + MAX_RECORDING));
+                // The pill may well be hidden — hold-to-talk works with no text field focused
+                // at all — and a recording nobody can see is worse than no recording. Show it
+                // wherever we can, falling back to where Windows puts its own dictation bar.
+                let rect = anchor
+                    .read()
+                    .ok()
+                    .and_then(|a| *a)
+                    .unwrap_or_else(fallback_anchor);
+                show_pill(&handle, rect);
                 let _ = recorder.arm();
                 let _ = recorder.start();
                 emit(&handle, PillState::Recording { levels: Vec::new() });
@@ -335,6 +376,22 @@ fn brain_thread(
     }
 }
 
+/// Effect variant name only — `Insert` and `OfferManualPaste` carry the user's dictation.
+fn effect_name(effect: &Effect) -> &'static str {
+    match effect {
+        Effect::None => "none",
+        Effect::ShowPill => "showPill",
+        Effect::HidePill => "hidePill",
+        Effect::StartCapture(_) => "startCapture",
+        Effect::StopCapture(_) => "stopCapture",
+        Effect::Transcribe(_) => "transcribe",
+        Effect::ValidateTarget(_) => "validateTarget",
+        Effect::Insert { .. } => "insert",
+        Effect::OfferManualPaste { .. } => "offerManualPaste",
+        Effect::Abort { .. } => "abort",
+    }
+}
+
 fn abort_state(reason: &AbortReason) -> PillState {
     match reason {
         // Silence is the common case — the user tapped by mistake. Not worth an error banner.
@@ -370,7 +427,49 @@ fn deliver(
 }
 
 fn emit(handle: &AppHandle, state: PillState) {
-    let _ = handle.emit("pill-state", state);
+    tracing::debug!(state = state.name(), "pill state");
+    set_tray_state(handle, &state);
+    if let Err(e) = handle.emit("pill-state", state) {
+        tracing::error!("could not emit pill state: {e}");
+    }
+}
+
+/// Mirror the state onto the tray icon.
+///
+/// The pill can be behind a window, on another monitor, or hidden entirely; the tray is the only
+/// place the user can always look to answer "is it listening right now?".
+fn set_tray_state(handle: &AppHandle, state: &PillState) {
+    use tauri::image::Image;
+
+    let (bytes, tip): (&[u8], &str) = match state {
+        PillState::Recording { .. } => (
+            include_bytes!("../icons/tray-recording.png"),
+            "نُطق — بيسمع…",
+        ),
+        PillState::Transcribing => (include_bytes!("../icons/tray-busy.png"), "نُطق — بيفرّغ…"),
+        _ => (include_bytes!("../icons/tray-idle.png"), "نُطق"),
+    };
+
+    let Some(tray) = handle.tray_by_id("nutq") else { return };
+    if let Ok(image) = Image::from_bytes(bytes) {
+        let _ = tray.set_icon(Some(image));
+    }
+    let _ = tray.set_tooltip(Some(tip));
+}
+
+/// Where the pill goes when no text field is focused: bottom-centre of the primary monitor,
+/// just above the taskbar — the same place Windows puts its own voice typing bar, so it is
+/// where people already look.
+fn fallback_anchor() -> ScreenRect {
+    let work = overlay::monitor_work_area((0, 0));
+    let centre = (work.left + work.right) / 2;
+    let y = work.bottom - 140;
+    ScreenRect {
+        left: centre - overlay::PILL_WIDTH / 2,
+        top: y,
+        right: centre + overlay::PILL_WIDTH / 2,
+        bottom: y,
+    }
 }
 
 fn pill_hwnd(handle: &AppHandle) -> Option<isize> {

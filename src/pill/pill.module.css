@@ -1,6 +1,6 @@
-/* The floating widget. Matches the reference design: drag bar + close on top, then
-   gear · mic · help in a row. Everything is CSS because the window is undecorated and
-   transparent. */
+/* A compact horizontal bar: gear · mic · status · help.
+   Small enough not to be in the way, but the state has to be readable at a glance -- the whole
+   complaint that produced this layout was "I can't tell whether it's listening". */
 
 .root {
   --bg: #2b2b2b;
@@ -9,88 +9,56 @@
   --icon: #9aa0a6;
   --icon-hover: #e8eaed;
   --accent: #3ddc84;
-  --danger: #ff5f57;
+  --danger: #ff4c4c;
 
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 
   width: 100%;
   height: 100%;
-  padding: 8px 16px 16px;
+  padding: 0 10px;
   box-sizing: border-box;
 
   background: var(--bg);
   border: 1px solid var(--stroke);
-  border-radius: 14px;
-  box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
+  border-radius: 12px;
+  box-shadow: 0 6px 22px rgb(0 0 0 / 45%);
 
   font-family: "Segoe UI", system-ui, sans-serif;
   color: var(--icon);
   user-select: none;
   -webkit-user-select: none;
-}
-
-/* ---- top row: drag handle + close ---- */
-
-.topRow {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 16px;
-}
-
-.dragHandle {
-  width: 34px;
-  height: 4px;
-  border-radius: 2px;
-  background: #6b6b6b;
-  /* Tauri moves the window when this is dragged. */
+  /* Anywhere that is not a control drags the window. */
   cursor: grab;
 }
 
-.dragHandle:active {
+.root:active {
   cursor: grabbing;
 }
 
-.close {
-  position: absolute;
-  right: -6px;
-  top: -2px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--icon);
-  cursor: pointer;
+/* The border itself carries the state, so it reads even in peripheral vision. */
+.isRecording {
+  border-color: var(--danger);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 45%), 0 0 0 1px rgb(255 76 76 / 45%);
 }
 
-.close:hover {
-  background: var(--bg-elevated);
-  color: var(--icon-hover);
+.isBusy {
+  border-color: var(--accent);
 }
 
-/* ---- main row: gear · mic · help ---- */
-
-.mainRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
+.isError {
+  border-color: var(--danger);
 }
+
+/* ---- buttons ---- */
 
 .sideButton {
   display: grid;
+  flex: 0 0 auto;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -105,17 +73,13 @@
   color: var(--icon-hover);
 }
 
-.sideButton:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
 .mic {
   position: relative;
   display: grid;
+  flex: 0 0 auto;
   place-items: center;
-  width: 58px;
-  height: 58px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: 1px solid var(--stroke);
   border-radius: 50%;
@@ -126,42 +90,55 @@
 }
 
 .mic:hover {
-  transform: scale(1.04);
+  transform: scale(1.06);
 }
 
 .mic:active {
-  transform: scale(0.97);
+  transform: scale(0.95);
 }
 
-/* Recording: the ring pulses outward so the state is readable at a glance. */
-.isRecording {
-  color: var(--danger);
-  background: #402525;
+.micRecording {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
 }
 
-.isRecording::after {
+/* Expanding ring, so "listening" is legible without relying on colour alone. */
+.micRecording::after {
   content: "";
   position: absolute;
-  inset: -4px;
+  inset: -3px;
   border: 2px solid var(--danger);
   border-radius: 50%;
-  animation: pulse 1.4s ease-out infinite;
+  animation: pulse 1.3s ease-out infinite;
 }
 
 @keyframes pulse {
-  0% { opacity: 0.8; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.28); }
+  0% { opacity: 0.85; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.45); }
 }
 
-.isBusy {
-  color: var(--icon);
+.micBusy {
+  color: var(--accent);
   cursor: progress;
 }
 
+.micDone {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.micError {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
 .spinner {
-  width: 26px;
-  height: 26px;
-  border: 2.5px solid #5a5a5a;
+  width: 18px;
+  height: 18px;
+  border: 2px solid #5a5a5a;
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 700ms linear infinite;
@@ -171,71 +148,88 @@
   to { transform: rotate(360deg); }
 }
 
-.isDone {
-  color: var(--accent);
+/* ---- status area ---- */
+
+.status {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  text-align: start;
 }
 
-.isError {
-  color: var(--danger);
+.label {
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--icon-hover);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* ---- live level meter, replaces the row's whitespace while recording ---- */
+.labelMuted {
+  color: #8a8a8a;
+}
 
 .meter {
   display: flex;
-  align-items: center;
-  gap: 3px;
-  height: 26px;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
 }
 
 .bar {
-  width: 3px;
-  min-height: 3px;
-  border-radius: 2px;
+  width: 2.5px;
+  min-height: 2px;
+  border-radius: 1px;
   background: var(--danger);
   transition: height 60ms linear;
 }
 
-/* ---- fallback surface when the target window was lost ---- */
+/* ---- transcript fallback, shown when the target window was lost ---- */
 
 .fallback {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 8px;
-  width: 100%;
+  gap: 5px;
+  min-width: 0;
+  padding: 6px 0;
 }
 
 .transcript {
-  max-height: 76px;
+  max-height: 42px;
   overflow-y: auto;
-  padding: 8px 10px;
+  padding: 4px 7px;
   border: 1px solid var(--stroke);
-  border-radius: 8px;
+  border-radius: 6px;
   background: #232323;
   color: #e8eaed;
-  font-size: 12px;
-  line-height: 1.5;
-  /* Dictation is usually Arabic; let the browser pick direction per content so mixed
+  font-size: 11px;
+  line-height: 1.45;
+  /* Dictation is usually Arabic; let the content pick its own direction so mixed
      Arabic/English reads correctly either way. */
   direction: auto;
   text-align: start;
   user-select: text;
   -webkit-user-select: text;
+  cursor: text;
 }
 
 .fallbackActions {
   display: flex;
-  gap: 8px;
+  gap: 5px;
 }
 
 .textButton {
   flex: 1;
-  padding: 6px 10px;
+  padding: 3px 6px;
   border: 1px solid var(--stroke);
-  border-radius: 7px;
+  border-radius: 5px;
   background: var(--bg-elevated);
   color: var(--icon-hover);
-  font-size: 12px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -243,15 +237,8 @@
   background: #474747;
 }
 
-.hint {
-  font-size: 11px;
-  line-height: 1.4;
-  text-align: center;
-  color: #8a8a8a;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .isRecording::after,
+  .micRecording::after,
   .spinner {
     animation: none;
   }
