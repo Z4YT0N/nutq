@@ -10,10 +10,16 @@ use anyhow::Result;
 /// prompt, Whisper via a language code — so it stays abstract here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
-    #[default]
     Arabic,
     English,
-    /// Let the model decide. Useful for heavy Arabic/English code-switching.
+    /// Let the model decide.
+    ///
+    /// The default, on measurement rather than principle: on the spike sample, prompting Audar
+    /// in Arabic produced output byte-identical to sending no system prompt at all, across Q4
+    /// and Q8 and both offload settings. So the prompt buys nothing for Arabic, while leaving it
+    /// off keeps the model free to follow Arabic/English code-switching mid-sentence — which is
+    /// how Mahmoud actually dictates ("اعمل ديبلوي على Vercel").
+    #[default]
     Auto,
 }
 

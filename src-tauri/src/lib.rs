@@ -3,6 +3,8 @@
 pub mod audio;
 pub mod engine;
 pub mod session;
+#[cfg(windows)]
+pub mod win;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

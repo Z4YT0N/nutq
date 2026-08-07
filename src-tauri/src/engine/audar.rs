@@ -13,10 +13,11 @@ use serde::Deserialize;
 use super::sidecar::Sidecar;
 use super::{Lang, SttEngine};
 
-/// Prompts that tell the model which language it is hearing.
+/// Prompts used only when the user pins a language.
 ///
-/// Kept as source constants rather than user-facing settings: they are part of the model
-/// contract, and the spike measures which phrasing yields transcription-only output.
+/// Measured, not assumed: on the spike sample the Arabic prompt produced output identical to
+/// sending no system prompt at all — same tokens, same text — under Q4 and Q8 alike. So these
+/// exist for the explicit-language case and [`Lang::Auto`] deliberately sends neither.
 const PROMPT_AR: &str = "فرّغ الكلام العربي التالي.";
 const PROMPT_EN: &str = "Transcribe the following speech.";
 
