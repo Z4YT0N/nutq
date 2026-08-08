@@ -94,6 +94,12 @@ const CLASS_NAME: PCWSTR = w!("NutqPill");
 /// Distance the pointer must travel before a press becomes a drag rather than a click.
 const DRAG_THRESHOLD: i32 = 4;
 
+/// Whether a pointer that went down at `origin` and is now at `now` has travelled far enough to
+/// be a drag.
+fn is_drag(origin: (i32, i32), now: (i32, i32)) -> bool {
+    (now.0 - origin.0).abs() >= DRAG_THRESHOLD || (now.1 - origin.1).abs() >= DRAG_THRESHOLD
+}
+
 thread_local! {
     static STATE: RefCell<Option<PillState>> = const { RefCell::new(None) };
 }
@@ -281,9 +287,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if *dragged {
                     return false;
                 }
-                if (p.x - origin.x).abs() < DRAG_THRESHOLD
-                    && (p.y - origin.y).abs() < DRAG_THRESHOLD
-                {
+                if !is_drag((origin.x, origin.y), (p.x, p.y)) {
                     return false;
                 }
                 *dragged = true;
@@ -300,13 +304,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
 
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
+            // Read the press BEFORE releasing capture. ReleaseCapture sends WM_CAPTURECHANGED
+            // synchronously, and that handler clears `press` — doing it the other way round
+            // discards every click.
             let clicked = STATE.with(|s| {
                 let mut b = s.borrow_mut();
                 let Some(st) = b.as_mut() else { return false };
-                let was = st.press.take();
-                matches!(was, Some((_, false)))
+                matches!(st.press.take(), Some((_, false)))
             });
+            let _ = ReleaseCapture();
             if clicked {
                 STATE.with(|s| {
                     if let Some(st) = s.borrow().as_ref() {
@@ -820,6 +826,19 @@ mod tests {
             };
             assert_eq!(decode_visual(kind, level.to_bits() as isize), v);
         }
+    }
+
+    #[test]
+    fn a_still_pointer_is_a_click_not_a_drag() {
+        assert!(!is_drag((100, 100), (100, 100)));
+        assert!(!is_drag((100, 100), (103, 102)), "hand tremor is not a drag");
+    }
+
+    #[test]
+    fn moving_past_the_threshold_on_either_axis_is_a_drag() {
+        assert!(is_drag((100, 100), (104, 100)));
+        assert!(is_drag((100, 100), (100, 104)));
+        assert!(is_drag((100, 100), (90, 90)), "direction does not matter");
     }
 
     #[test]
