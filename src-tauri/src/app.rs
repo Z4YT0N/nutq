@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use crate::win::pill::Visual;
+use crate::win::shell::Ui;
+use crate::win::tray::TrayState;
 
 use crate::audio::capture::{Event as AudioEvent, Recorder};
 use crate::audio::pcm_to_wav;
@@ -85,8 +87,7 @@ pub struct App {
     /// Set once the user drags the circle somewhere. From then on it stays put: having
     /// deliberately placed it, having it jump to the next text field would undo the gesture.
     pinned: Arc<AtomicBool>,
-    /// Where the recording target's rect was, so the pill can be placed without re-querying UIA.
-    handle: AppHandle,
+    ui: Ui,
 }
 
 impl App {
@@ -105,11 +106,16 @@ impl App {
         Ok(())
     }
 
-    pub fn handle(&self) -> &AppHandle {
-        &self.handle
+    pub fn ui(&self) -> Ui {
+        self.ui
     }
 
-    /// Called when the webview begins a drag.
+    /// Shared settings, for the settings window to read its initial values from.
+    pub fn settings_handle(&self) -> Arc<RwLock<Settings>> {
+        Arc::clone(&self.settings)
+    }
+
+    /// Called when the user starts dragging the circle.
     pub fn pin(&self) {
         self.pinned.store(true, Ordering::Relaxed);
     }
@@ -120,8 +126,8 @@ impl App {
     }
 }
 
-/// Start every background thread and return the handle the Tauri commands talk to.
-pub fn start(handle: AppHandle) -> Result<App> {
+/// Start every background thread and return the handle the UI talks to.
+pub fn start(ui: Ui) -> Result<App> {
     let settings = Arc::new(RwLock::new(Settings::load()));
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -210,13 +216,13 @@ pub fn start(handle: AppHandle) -> Result<App> {
     // --- the brain -----------------------------------------------------------------------
     {
         let settings = Arc::clone(&settings);
-        let handle = handle.clone();
+        let ui = ui;
         let intents = intent_tx.clone();
         let pinned = Arc::clone(&pinned);
         std::thread::Builder::new()
             .name("nutq-brain".into())
             .spawn(move || {
-                brain_thread(intent_rx, intents, handle, settings, recorder, job_tx, anchor, pinned)
+                brain_thread(intent_rx, intents, ui, settings, recorder, job_tx, anchor, pinned)
             })
             .context("spawning the orchestrator")?;
     }
@@ -225,7 +231,7 @@ pub fn start(handle: AppHandle) -> Result<App> {
         intents: intent_tx,
         settings,
         pinned,
-        handle,
+        ui,
     })
 }
 
@@ -234,7 +240,7 @@ pub fn start(handle: AppHandle) -> Result<App> {
 fn brain_thread(
     intents: mpsc::Receiver<Intent>,
     self_tx: Sender<Intent>,
-    handle: AppHandle,
+    ui: Ui,
     settings: Arc<RwLock<Settings>>,
     recorder: Recorder,
     jobs: Sender<Job>,
@@ -266,7 +272,7 @@ fn brain_thread(
                     // ~20 Hz is smooth to the eye; the raw rate is a thousand times that.
                     if last_meter.elapsed() >= METER_INTERVAL {
                         last_meter = Instant::now();
-                        emit(&handle, PillState::Recording { levels: levels.clone() });
+                        emit(&ui, PillState::Recording { levels: levels.clone() });
                     }
                 }
                 AudioEvent::Captured { pcm, had_speech } => {
@@ -304,7 +310,7 @@ fn brain_thread(
                 }
                 AudioEvent::Error(e) => {
                     tracing::error!("audio: {e}");
-                    emit(&handle, PillState::Error { message: e });
+                    emit(&ui, PillState::Error { message: e });
                 }
             }
         }
@@ -313,7 +319,7 @@ fn brain_thread(
             if Instant::now() >= at {
                 revert_at = None;
                 tracing::info!("confirmation held; back to idle");
-                emit(&handle, PillState::Idle);
+                emit(&ui, PillState::Idle);
             }
         }
 
@@ -336,19 +342,19 @@ fn brain_thread(
             Effect::None => {}
             Effect::ShowPill => {
                 if pinned.load(Ordering::Relaxed) {
-                    show_pill_in_place(&handle);
+                    show_pill_in_place(&ui);
                 } else {
                     match anchor.read().ok().and_then(|a| *a) {
-                        Some(rect) => show_pill(&handle, rect),
-                        None => show_pill_in_place(&handle),
+                        Some(rect) => show_pill(&ui, rect),
+                        None => show_pill_in_place(&ui),
                     }
                 }
-                emit(&handle, PillState::Idle);
+                emit(&ui, PillState::Idle);
                 let _ = recorder.arm();
             }
             Effect::HidePill => {
                 tracing::info!("hiding pill");
-                hide_pill(&handle);
+                hide_pill(&ui);
                 let _ = recorder.disarm();
             }
             Effect::StartCapture(session) => {
@@ -360,24 +366,24 @@ fn brain_thread(
                 // at all — and a recording nobody can see is worse than no recording. Show it
                 // wherever we can, falling back to where Windows puts its own dictation bar.
                 if pinned.load(Ordering::Relaxed) {
-                    show_pill_in_place(&handle);
+                    show_pill_in_place(&ui);
                 } else {
                     let rect = anchor
                         .read()
                         .ok()
                         .and_then(|a| *a)
-                        .unwrap_or_else(|| fallback_anchor(&handle));
-                    show_pill(&handle, rect);
+                        .unwrap_or_else(|| fallback_anchor(&ui));
+                    show_pill(&ui, rect);
                 }
                 let _ = recorder.arm();
                 let _ = recorder.start();
-                emit(&handle, PillState::Recording { levels: Vec::new() });
+                emit(&ui, PillState::Recording { levels: Vec::new() });
             }
             Effect::StopCapture(_) => {
                 deadline = None;
                 let _ = recorder.stop();
             }
-            Effect::Transcribe(_) => emit(&handle, PillState::Transcribing),
+            Effect::Transcribe(_) => emit(&ui, PillState::Transcribing),
             Effect::ValidateTarget(session) => {
                 // The machine's frozen target, never the brain's running one: `target` tracks
                 // whatever has focus *now*, which is exactly what must not receive the text.
@@ -395,29 +401,29 @@ fn brain_thread(
                 let override_for_app = frozen.as_ref().and_then(|t| {
                     settings.read().ok()?.injection_override(&t.class_name)
                 });
-                match deliver(&handle, &text, adapter, override_for_app) {
+                match deliver(&ui, &text, adapter, override_for_app) {
                     Ok(true) => {
-                        emit(&handle, PillState::Inserted);
+                        emit(&ui, PillState::Inserted);
                         revert_at = Some(Instant::now() + CONFIRMATION_HOLD);
                         let _ = self_tx.send(Intent::InsertFinished { session });
                     }
                     Ok(false) | Err(_) => {
                         // Could not type it; the words must not simply vanish.
-                        rescue_to_clipboard(&handle, &text);
+                        rescue_to_clipboard(&ui, &text);
                         revert_at = Some(Instant::now() + CONFIRMATION_HOLD);
                         let _ = self_tx.send(Intent::InsertFinished { session });
                     }
                 }
             }
             Effect::OfferManualPaste { text, .. } => {
-                rescue_to_clipboard(&handle, &text);
+                rescue_to_clipboard(&ui, &text);
                 // Longer: this one is telling the user something they may need to act on.
                 revert_at = Some(Instant::now() + CONFIRMATION_HOLD * 3);
             }
             Effect::Abort { reason, .. } => {
                 deadline = None;
                 let _ = recorder.stop();
-                emit(&handle, abort_state(&reason));
+                emit(&ui, abort_state(&reason));
             }
         }
     }
@@ -453,7 +459,7 @@ fn abort_state(reason: &AbortReason) -> PillState {
 
 /// Deliver text using the ladder. Returns whether it actually landed.
 fn deliver(
-    handle: &AppHandle,
+    ui: &Ui,
     text: &str,
     adapter: AdapterKind,
     override_for_app: Option<Strategy>,
@@ -464,8 +470,8 @@ fn deliver(
             Ok(true)
         }
         Strategy::ClipboardPaste => {
-            let hwnd = pill_hwnd(handle).unwrap_or(0);
-            crate::win::inject::paste_via_clipboard(text, hwnd)?;
+            // The clipboard owner must be a real window; the pill serves, and it is ours.
+            crate::win::inject::paste_via_clipboard(text, ui.pill)?;
             Ok(true)
         }
         // Terminals and unrecognised controls are never typed into automatically.
@@ -479,64 +485,55 @@ fn deliver(
 /// something the user just said. Overwriting the clipboard is the lesser harm — and it is what
 /// the user would do by hand anyway. The privacy exclusion formats still apply, so it does not
 /// land in clipboard history.
-fn rescue_to_clipboard(handle: &AppHandle, text: &str) {
+fn rescue_to_clipboard(ui: &Ui, text: &str) {
     #[cfg(windows)]
     {
-        let hwnd = handle
-            .get_webview_window("pill")
-            .and_then(|w| w.hwnd().ok())
-            .map(|h| h.0 as isize)
-            .unwrap_or(0);
-        if let Err(e) = crate::win::inject::copy_to_clipboard(text, hwnd) {
+        if let Err(e) = crate::win::inject::copy_to_clipboard(text, ui.pill) {
             tracing::error!("could not rescue the transcript to the clipboard: {e:#}");
-            emit(handle, PillState::Error { message: "النص ضاع".into() });
+            emit(ui, PillState::Error { message: "النص ضاع".into() });
             return;
         }
     }
-    emit(handle, PillState::Copied);
+    emit(ui, PillState::Copied);
 }
 
-fn emit(handle: &AppHandle, state: PillState) {
+fn emit(ui: &Ui, state: PillState) {
     tracing::debug!(state = state.name(), "pill state");
-    set_tray_state(handle, &state);
-    if let Err(e) = handle.emit("pill-state", state) {
-        tracing::error!("could not emit pill state: {e}");
+    ui.set_visual(visual_for(&state));
+    ui.set_tray(tray_for(&state));
+}
+
+/// How the circle should look for a given state.
+fn visual_for(state: &PillState) -> Visual {
+    match state {
+        PillState::Idle => Visual::Idle,
+        // Only the latest sample matters: the halo shows the level right now, not a history.
+        PillState::Recording { levels } => Visual::Recording {
+            level: levels.last().copied().unwrap_or(0.0),
+        },
+        PillState::Transcribing => Visual::Transcribing,
+        PillState::Inserted => Visual::Inserted,
+        PillState::Copied => Visual::Copied,
+        PillState::Error { .. } => Visual::Error,
     }
 }
 
-/// Mirror the state onto the tray icon.
-///
-/// The pill can be behind a window, on another monitor, or hidden entirely; the tray is the only
-/// place the user can always look to answer "is it listening right now?".
-fn set_tray_state(handle: &AppHandle, state: &PillState) {
-    use tauri::image::Image;
-
-    let (bytes, tip): (&[u8], &str) = match state {
-        PillState::Recording { .. } => (
-            include_bytes!("../icons/tray-recording.png"),
-            "نُطق — بيسمع…",
-        ),
-        PillState::Transcribing => (include_bytes!("../icons/tray-busy.png"), "نُطق — بيفرّغ…"),
-        PillState::Copied => (
-            include_bytes!("../icons/tray-idle.png"),
-            "نُطق — الخانة اتغيّرت، النص في الحافظة",
-        ),
-        _ => (include_bytes!("../icons/tray-idle.png"), "نُطق"),
-    };
-
-    let Some(tray) = handle.tray_by_id("nutq") else { return };
-    if let Ok(image) = Image::from_bytes(bytes) {
-        let _ = tray.set_icon(Some(image));
+/// The tray has three icons for six states; these are the distinctions worth a glance across
+/// the screen.
+fn tray_for(state: &PillState) -> TrayState {
+    match state {
+        PillState::Recording { .. } => TrayState::Recording,
+        PillState::Transcribing => TrayState::Busy,
+        _ => TrayState::Idle,
     }
-    let _ = tray.set_tooltip(Some(tip));
 }
 
 /// Where the pill goes when no text field is focused: bottom-centre of the primary monitor,
 /// just above the taskbar — the same place Windows puts its own voice typing bar, so it is
 /// where people already look.
-fn fallback_anchor(handle: &AppHandle) -> ScreenRect {
+fn fallback_anchor(ui: &Ui) -> ScreenRect {
     let work = overlay::monitor_work_area((0, 0));
-    let half = pill_hwnd(handle).map_or(34, |h| overlay::window_size(h).0 / 2);
+    let half = overlay::window_size(ui.pill).0 / 2;
     let centre = (work.left + work.right) / 2;
     let y = work.bottom - 140;
     // `place` left-aligns to the anchor, so shift left by half a pill to actually centre it.
@@ -548,13 +545,8 @@ fn fallback_anchor(handle: &AppHandle) -> ScreenRect {
     }
 }
 
-fn pill_hwnd(handle: &AppHandle) -> Option<isize> {
-    let window = handle.get_webview_window("pill")?;
-    window.hwnd().ok().map(|h| h.0 as isize)
-}
-
-fn show_pill(handle: &AppHandle, anchor: ScreenRect) {
-    let Some(hwnd) = pill_hwnd(handle) else { return };
+fn show_pill(ui: &Ui, anchor: ScreenRect) {
+    let hwnd = ui.pill;
     let work = overlay::monitor_work_area((anchor.left, anchor.top));
     // Real physical size, not a constant: the configured 56 is logical, and on a 125 % display
     // the window is 70 physical pixels wide.
@@ -564,16 +556,12 @@ fn show_pill(handle: &AppHandle, anchor: ScreenRect) {
 }
 
 /// Show it without moving it — the user put it there deliberately.
-fn show_pill_in_place(handle: &AppHandle) {
-    if let Some(hwnd) = pill_hwnd(handle) {
-        let _ = overlay::show_without_activating(hwnd);
-    }
+fn show_pill_in_place(ui: &Ui) {
+    let _ = overlay::show_without_activating(ui.pill);
 }
 
-fn hide_pill(handle: &AppHandle) {
-    if let Some(hwnd) = pill_hwnd(handle) {
-        overlay::hide(hwnd);
-    }
+fn hide_pill(ui: &Ui) {
+    overlay::hide(ui.pill);
 }
 
 /// Runs transcription. Blocking by nature, which is exactly why it is not on the brain thread.

@@ -11,17 +11,11 @@ edition = "2021"
 name = "nutq_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
-
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# async runtime + sidecar HTTP
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync"] }
+# sidecar HTTP
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 
 # audio capture -> 16 kHz mono i16
@@ -59,8 +53,15 @@ windows = { version = "0.62", features = [
     "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
+    "Win32_UI_Controls",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
 ] }
 windows-core = "0.62"
+# D2D geometry types are Vector2 from this crate rather than a Win32 struct.
+windows-numerics = "0.3"
 
 [profile.release]
 opt-level = "s"
