@@ -3,6 +3,7 @@ name = "nutq"
 version = "0.1.0"
 description = "Arabic-first local voice typing for Windows"
 authors = ["Mahmoud Amr"]
+license = "MIT"
 edition = "2021"
 
 [lib]

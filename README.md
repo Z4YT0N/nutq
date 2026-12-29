@@ -43,28 +43,37 @@ Measurements behind the defaults are in [SPIKE-RESULTS.md](SPIKE-RESULTS.md).
 
 ## Building
 
-Needs Rust (MSVC toolchain), Bun, and the models + sidecars in `models/` and `binaries/`.
+Needs Windows, Rust (MSVC toolchain), and the models and servers in `models/` and `binaries/`:
 
-```bash
-bun install
-bun run tauri dev            # development
-bun run tauri build          # installer
-cd src-tauri && cargo test   # 103 tests
+```
+models/Audar-ASR-V1-Turbo-Q4_K_M.gguf
+models/mmproj-Audar-ASR-V1-Turbo.gguf
+models/ggml-large-v3-turbo-q5_0.bin
+binaries/llama/       llama.cpp build with llama-server.exe
+binaries/whisper/Release/  whisper.cpp build with whisper-server.exe
 ```
 
-`cargo build` alone produces a binary that expects the Vite dev server — build through the Tauri
-CLI so the bundled frontend is used.
+They are not in this repository, and the models have their own licenses. Audar is on
+[Hugging Face](https://huggingface.co/audarai/Audar-ASR-V1-Turbo).
+
+```bash
+cd src-tauri
+cargo run              # development
+cargo build --release  # target/release/nutq.exe
+cargo test
+```
+
+The UI is native Win32 and Direct2D. There is no webview.
 
 ## Layout
 
 ```
-src/                  React: the pill, settings, history
 src-tauri/src/
   session.rs          the state machine that owns all recording state
   app.rs              the orchestrator: one channel, one brain thread
   audio/              capture, pre-roll, VAD
   engine/             the two sidecars and the fallback policy
-  win/                focus detection, overlay, injection, hotkey
+  win/                focus detection, pill, settings window, tray, injection, hotkey
 models/  binaries/     GGUFs and the prebuilt ggml servers (gitignored)
 ```
 
@@ -77,3 +86,7 @@ History is off by default. Transcripts and audio are never written to the log. D
 kept out of Windows clipboard history and cloud clipboard via the documented exclusion formats,
 and the clipboard is only used for apps that mishandle synthetic Unicode — everywhere else the
 text is typed directly and your clipboard is never touched.
+
+## License
+
+[MIT](LICENSE)
